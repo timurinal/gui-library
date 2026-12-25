@@ -79,22 +79,32 @@ void arrange(const Layout& node, Canvas canvas) {
     }
     const float share = fills ? std::max(0.f, remaining) / fills : 0;
     float offset = 0;
-    for (const auto& child : node.children) {
+    for (size_t i = 0; i < node.children.size(); ++i) {
+        const auto& child = node.children[i];
         const float w = resolve(child.style.width, child.intrinsic.x,
                                 row ? share * weight(child) : inner.size.x);
         const float h = resolve(child.style.height, child.intrinsic.y,
                                 row ? inner.size.y : share * weight(child));
-        arrange(child, subview(inner, {row ? offset : 0, row ? 0 : offset, w, h}));
+        Rect bounds{row ? offset : 0, row ? 0 : offset, w, h};
+        arrange(child, subview(inner, bounds));
+        if (node.placed)
+            node.placed(i, bounds);
         offset += (row ? w : h) + s.gap;
     }
 }
 } // namespace
 
-void Canvas::layout(Layout root) const {
-    measure(root);
+// Qualified: inside these members an unqualified measure() would find itself.
+Vec2 Canvas::measure(Layout& root) const {
+    gui::measure(root);
+    return root.intrinsic;
+}
+Vec2 Canvas::layout(Layout root) const {
+    gui::measure(root);
     auto canvas = *this;
     canvas.size = {resolve(root.style.width, root.intrinsic.x, size.x),
                    resolve(root.style.height, root.intrinsic.y, size.y)};
     arrange(root, canvas);
+    return root.intrinsic;
 }
 } // namespace gui

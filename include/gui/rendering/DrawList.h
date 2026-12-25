@@ -8,14 +8,15 @@ namespace gui {
 struct DrawCommand {
     Rect pixels;
     Color color;
+    Rect clip; // Pixels. Zero size means unclipped.
 };
 
 class DrawList {
   public:
     void clear() { commands_.clear(); }
-    void fillRect(Rect pixels, Color color) {
+    void fillRect(Rect pixels, Color color, Rect clip = {}) {
         if (pixels.width > 0 && pixels.height > 0)
-            commands_.push_back({pixels, color});
+            commands_.push_back({pixels, color, clip});
     }
     std::span<const DrawCommand> commands() const { return commands_; }
 

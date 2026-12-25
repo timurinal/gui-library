@@ -210,12 +210,10 @@ void OpenGLSurface::State::present(const Effects& frame, cairo_surface_t* text) 
             glClearBufferfv(GL_COLOR, 0, transparent);
         }
     };
-    auto draw = [&](detail::Params p, GLuint source, float dx = 0, float dy = 0) {
+    auto draw = [&](detail::Params p, GLuint source, Rect b) {
         p.w = w;
         p.h = h;
-        auto b = p.rect;
-        glUniform4f(bounds, 2 * (b.x - dx) / w - 1, 2 * (b.y - dy) / h - 1,
-                    2 * (b.width + 2 * dx) / w, 2 * (b.height + 2 * dy) / h);
+        glUniform4f(bounds, 2 * b.x / w - 1, 2 * b.y / h - 1, 2 * b.width / w, 2 * b.height / h);
         glBindTexture(GL_TEXTURE_2D, source);
         glBufferData(GL_UNIFORM_BUFFER, sizeof p, &p, GL_STREAM_DRAW);
         glDrawArrays(GL_TRIANGLES, 0, 6);

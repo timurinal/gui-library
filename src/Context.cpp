@@ -7,7 +7,7 @@ namespace gui {
 void Canvas::fillRect(Rect rect, Color color) const {
     list.fillRect({origin.x + rect.x * scale, origin.y + rect.y * scale, rect.width * scale,
                    rect.height * scale},
-                  color);
+                  color, clip);
 }
 
 Canvas Context::manual(float scale, Vec2 origin) {

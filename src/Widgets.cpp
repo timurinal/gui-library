@@ -545,10 +545,16 @@ void render(View& view, const std::string& sheet) {
     view.submit.clear();
     view.window.endFrame(view.context);
     cairo_identity_matrix(frame.cr);
-    for (auto [r, color] : view.context.drawList().commands()) {
+    for (auto [r, color, clip] : view.context.drawList().commands()) {
+        cairo_save(frame.cr);
+        if (clip.width > 0 && clip.height > 0) {
+            cairo_rectangle(frame.cr, clip.x, clip.y, clip.width, clip.height);
+            cairo_clip(frame.cr);
+        }
         source(frame.cr, color);
         cairo_rectangle(frame.cr, r.x, r.y, r.width, r.height);
         cairo_fill(frame.cr);
+        cairo_restore(frame.cr);
     }
     cairo_surface_flush(surface.get());
 #ifdef GUI_OPENGL
@@ -600,7 +606,17 @@ void AppWindow::hide() {
 }
 void AppWindow::show() {
     view.closed = false;
-    SDL_ShowWindow(nativeHandle());
+    auto* handle = nativeHandle();
+    const bool wasHidden = SDL_GetWindowFlags(handle) & SDL_WINDOW_HIDDEN;
+    SDL_ShowWindow(handle);
+    if (wasHidden && view.gpu) {
+        // On Wayland a hidden window unmaps its surface and the compositor never
+        // delivers the frame callback the Vulkan swapchain is waiting on, so the
+        // next present blocks forever. A fresh swapchain on show avoids it.
+        SDL_SetGPUSwapchainParameters(view.gpu->device(), handle,
+                                      SDL_GPU_SWAPCHAINCOMPOSITION_SDR,
+                                      SDL_GPU_PRESENTMODE_VSYNC);
+    }
     requestRedraw();
 }
 void AppWindow::close() { view.closed = !view.allow || view.allow(); }

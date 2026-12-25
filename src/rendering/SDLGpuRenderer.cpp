@@ -127,7 +127,7 @@ void SDLGpuRenderer::render(const DrawList& list, Color background) {
         auto* pass = SDL_BeginGPURenderPass(cmd, &target, 1, nullptr);
         SDL_BindGPUGraphicsPipeline(pass, pipeline_);
         const float dx = 2.f / width, dy = -2.f / height;
-        for (auto [rect, color] : list.commands()) {
+        for (auto [rect, color, clip] : list.commands()) {
             // Match the two vec4 fields in rect.vert.
             struct Uniform {
                 float x, y, w, h;
@@ -135,6 +135,12 @@ void SDLGpuRenderer::render(const DrawList& list, Color background) {
             };
             const Uniform data{rect.x * dx - 1, rect.y * dy + 1, rect.width * dx, rect.height * dy,
                                rgba(color)};
+            if (clip.width > 0 && clip.height > 0) {
+                const SDL_Rect scissor{int(clip.x), int(clip.y), int(clip.width), int(clip.height)};
+                SDL_SetGPUScissor(pass, &scissor);
+            } else {
+                SDL_SetGPUScissor(pass, nullptr);
+            }
             SDL_PushGPUVertexUniformData(cmd, 0, &data, sizeof(data));
             SDL_DrawGPUPrimitives(pass, 6, 1, 0, 0);
         }
@@ -308,13 +314,11 @@ void Compositor::present(SDL_Window* window, const Effects& frame, cairo_surface
         SDL_EndGPUCopyPass(copy);
     };
     using detail::Params;
-    auto draw = [&](Params p, SDL_GPUTexture* src, float extentX = 0, float extentY = 0) {
-        Rect b = p.rect;
+    auto draw = [&](Params p, SDL_GPUTexture* src, Rect b) {
         p.w = float(width);
         p.h = float(height);
-        float vertexData[8] = {(b.x - extentX) * 2 / width - 1, 1 - (b.y - extentY) * 2 / height,
-                               (b.width + 2 * extentX) * 2 / width,
-                               -(b.height + 2 * extentY) * 2 / height};
+        float vertexData[8] = {b.x * 2 / width - 1, 1 - b.y * 2 / height, b.width * 2 / width,
+                               -(b.height * 2 / height)};
         SDL_GPUTextureSamplerBinding binding{src, sampler};
         SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
         SDL_PushGPUVertexUniformData(cmd, 0, vertexData, sizeof(vertexData));

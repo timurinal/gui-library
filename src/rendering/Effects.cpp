@@ -29,10 +29,18 @@ void Effects::flush(cairo_t* cr) {
         right = std::max(right, std::min(w, int(std::ceil((r.x + r.width) * m.xx)) + 1));
         bottom = std::max(bottom, std::min(h, int(std::ceil((r.y + r.height) * m.yy)) + 1));
     }
+    // Text outside the clip was never painted, so leave it out of the overlay.
+    if (clip.width > 0 && clip.height > 0) {
+        left = std::max(left, int(std::floor(clip.x)));
+        top = std::max(top, int(std::floor(clip.y)));
+        right = std::min(right, int(std::ceil(clip.x + clip.width)));
+        bottom = std::min(bottom, int(std::ceil(clip.y + clip.height)));
+    }
     if (right > left && bottom > top) {
         auto& c = commands.emplace_back();
         c.kind = EffectCommand::Overlay;
         c.rect = {float(left), float(top), float(right - left), float(bottom - top)};
+        c.clip = clip;
         c.pixels.reserve(size_t(right - left) * (bottom - top));
         for (int y = top; y < bottom; y++)
             c.pixels.insert(c.pixels.end(), pixels + y * w + left, pixels + y * w + right);
@@ -63,6 +71,7 @@ void Effects::panel(cairo_t* cr, Rect r, const Look& look) {
     float s = m.xx;
     auto& c = commands.emplace_back();
     c.rect = {r.x * s, r.y * s, r.width * s, r.height * s};
+    c.clip = clip;
     c.look = look;
     auto& l = c.look;
     l.radius *= s;

@@ -154,8 +154,8 @@ class LinuxFrame final : public Decorations {
     void draw(Canvas canvas) override {
         if (!bar_ || fullscreen())
             return;
-        for (auto [rect, color] : bar_->image.commands())
-            canvas.list.fillRect(rect, color);
+        for (const auto& command : bar_->image.commands())
+            canvas.list.fillRect(command.pixels, command.color, command.clip);
     }
 };
 } // namespace

@@ -12,9 +12,13 @@ struct Canvas {
     InputState input;
     float scale;
     Vec2 origin;
+    Rect clip; // Pixels. Zero size means unclipped.
 
     void fillRect(Rect rect, Color color) const;
-    void layout(Layout root) const;
+    // Fits natural sizes to the canvas without arranging. Returns the root's natural size.
+    Vec2 measure(Layout& root) const;
+    // Arranges and paints. Returns the root's natural size.
+    Vec2 layout(Layout root) const;
 };
 
 class Context {

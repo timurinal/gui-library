@@ -29,6 +29,8 @@ struct Layout {
     std::vector<Layout> children;
     Vec2 intrinsic{};
     std::function<void(Canvas)> paint{};
+    // Reports each child's index and arranged bounds inside the padded area.
+    std::function<void(size_t, Rect)> placed{};
 };
 
 Layout Row(Style style, std::vector<Layout> children);
