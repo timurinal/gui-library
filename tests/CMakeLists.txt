@@ -3,6 +3,10 @@ project(gui_library_tests LANGUAGES CXX)
 add_executable(gui_library_tests main.cpp)
 target_link_libraries(gui_library_tests PRIVATE gui_library)
 
+add_executable(mix_tests mix.cpp)
+target_link_libraries(mix_tests PRIVATE gui_library PkgConfig::PANGO)
+add_test(NAME mix COMMAND mix_tests)
+
 add_executable(context_tests context.cpp)
 target_link_libraries(context_tests PRIVATE gui_library)
 add_test(NAME context COMMAND context_tests)

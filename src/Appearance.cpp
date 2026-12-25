@@ -275,8 +275,21 @@ Look mixLookProp(const Look& a, const Look& b, std::uint32_t prop, float t) {
         r.shadows.clear();
         r.shadows.reserve(n);
         for (size_t i = 0; i < n; ++i) {
-            Shadow sa = i < a.shadows.size() ? a.shadows[i] : Shadow{};
-            Shadow sb = i < b.shadows.size() ? b.shadows[i] : Shadow{};
+            Shadow sa, sb;
+            if (i < a.shadows.size() && i < b.shadows.size()) {
+                sa = a.shadows[i];
+                sb = b.shadows[i];
+            } else if (i < a.shadows.size()) {
+                // A layer missing on the target fades out in place; Shadow{} would
+                // default to opaque black and paint a dark flash during transitions.
+                sa = a.shadows[i];
+                sb = sa;
+                sb.color = {sa.color.r, sa.color.g, sa.color.b, 0};
+            } else {
+                sb = b.shadows[i];
+                sa = sb;
+                sa.color = {sb.color.r, sb.color.g, sb.color.b, 0};
+            }
             r.shadows.push_back({mixFloat(sa.dx, sb.dx, t), mixFloat(sa.dy, sb.dy, t),
                                  mixFloat(sa.softness, sb.softness, t),
                                  mixColor(sa.color, sb.color, t)});

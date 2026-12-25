@@ -238,8 +238,14 @@ struct View {
                               ? std::clamp((float(now) - track.start) / track.duration, 0.f, 1.f)
                               : 1.f;
                 float e = track.easing(p);
-                Look mixed = mixLookProp(track.from, track.to, track.prop, e);
-                copyLookProp(st.current, mixed, track.prop);
+                if (p >= 1.f) {
+                    // Settle exactly on the target so stale layers (e.g. removed
+                    // shadows) can never leak into a later transient frame.
+                    copyLookProp(st.current, track.to, track.prop);
+                } else {
+                    Look mixed = mixLookProp(track.from, track.to, track.prop, e);
+                    copyLookProp(st.current, mixed, track.prop);
+                }
             }
             animating = true;
             std::erase_if(st.tracks, [&](const AnimTrack& t) {
