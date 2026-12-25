@@ -20,6 +20,7 @@ struct Target {
     Rect bounds; // canvas units
     bool focusable = false;
     Rect clip; // canvas units; zero size means unclipped
+    Cursor cursor = Cursor::Default;
 };
 struct AnimTrack {
     std::uint32_t prop = 0;
@@ -308,6 +309,55 @@ struct View {
             fn();
         return !tasks.empty();
     }
+    // System cursors created lazily for this window and the shape currently applied.
+    std::map<Cursor, SDL_Cursor*> systemCursors;
+    Cursor shownCursor = Cursor::Default;
+    bool cursorApplied = false;
+    ~View() {
+        if (!systemCursors.empty()) {
+            SDL_SetCursor(nullptr);
+            for (auto& [kind, cursor] : systemCursors)
+                if (cursor)
+                    SDL_DestroyCursor(cursor);
+        }
+    }
+    static SDL_SystemCursor systemCursorId(Cursor kind) {
+        switch (kind) {
+        case Cursor::Pointer:
+            return SDL_SYSTEM_CURSOR_POINTER;
+        case Cursor::Text:
+            return SDL_SYSTEM_CURSOR_TEXT;
+        case Cursor::ResizeHorizontal:
+            return SDL_SYSTEM_CURSOR_EW_RESIZE;
+        case Cursor::ResizeVertical:
+            return SDL_SYSTEM_CURSOR_NS_RESIZE;
+        case Cursor::Move:
+            return SDL_SYSTEM_CURSOR_MOVE;
+        default:
+            return SDL_SYSTEM_CURSOR_DEFAULT;
+        }
+    }
+    SDL_Cursor* systemCursor(Cursor kind) {
+        if (kind == Cursor::Auto)
+            kind = Cursor::Default;
+        auto it = systemCursors.find(kind);
+        if (it != systemCursors.end())
+            return it->second;
+        SDL_Cursor* created = SDL_CreateSystemCursor(systemCursorId(kind));
+        systemCursors[kind] = created;
+        return created;
+    }
+    void updateCursor() {
+        Cursor kind = Cursor::Default;
+        if (const Target* t = target(hover); t && t->cursor != Cursor::Auto)
+            kind = t->cursor;
+        if (cursorApplied && kind == shownCursor)
+            return;
+        shownCursor = kind;
+        cursorApplied = true;
+        if (SDL_Cursor* cursor = systemCursor(kind))
+            SDL_SetCursor(cursor);
+    }
     SDL_Window* owner{};
     Vec2 down{}, ratio{1, 1};
     int minWidth{}, minHeight{};
@@ -460,6 +510,7 @@ struct View {
             dirty |= !drag.empty() || viewports.contains(next) || hover != next ||
                      (e.motion.y * ratio.y < context.manual().origin.y / context.automatic().scale);
             hover = std::move(next);
+            updateCursor();
             return;
         }
         if (e.type == SDL_EVENT_KEY_UP) {
@@ -476,13 +527,16 @@ struct View {
             !(e.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) && !(e.key.key == SDLK_SPACE && !editor))
             return;
         dirty = true;
-        if (e.type == SDL_EVENT_WINDOW_MOUSE_LEAVE)
+        if (e.type == SDL_EVENT_WINDOW_MOUSE_LEAVE) {
             hover.clear();
+            updateCursor();
+        }
         if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
             drag = pressed = hover = space = "";
             menuCursor.clear();
             menu = false;
             dropdown.open = false;
+            updateCursor();
         }
         if (e.type == SDL_EVENT_KEY_DOWN) {
             if (e.key.key == SDLK_ESCAPE) {
@@ -593,6 +647,7 @@ struct View {
             e.button.button == SDL_BUTTON_LEFT) {
             pointer = {e.button.x * ratio.x, e.button.y * ratio.y};
             hover = hit(e.button.x, e.button.y);
+            updateCursor();
             if (e.type == SDL_EVENT_MOUSE_BUTTON_UP)
                 justReleased = pressed;
             if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
@@ -830,7 +885,9 @@ bool label(std::string type, std::string text, Options o) {
         }
         l.label(current->cr, text, content);
         if (button && !o.disabled)
-            current->view.targets.push_back({id, r, o.focusable, clipUnit(c)});
+            current->view.targets.push_back(
+                {id, r, o.focusable, clipUnit(c),
+                 o.cursor == Cursor::Auto ? Cursor::Pointer : o.cursor});
     });
     if (o.wrap && !button) {
         // Wrapped text reports its height for whatever width layout assigns it.
@@ -932,7 +989,7 @@ void render(View& view, const StyleSheetData* sheet) {
             for (auto& action : m.actions) {
                 std::string id = "menu." + m.name + "." + action.label;
                 Rect r{x + 6, y, 210, step};
-                view.targets.push_back({id, r});
+                view.targets.push_back({id, r, false, {}, Cursor::Pointer});
                 Look item;
                 item.font = 14;
                 if (view.hover == id || view.menuCursor == id) {
@@ -979,7 +1036,7 @@ void render(View& view, const StyleSheetData* sheet) {
         for (int i = 0; i < n; ++i) {
             std::string itemId = "select." + dd.id + "." + std::to_string(i);
             Rect r{x + 4, y + 4 + i * step, width - 8, step};
-            view.targets.push_back({itemId, r});
+            view.targets.push_back({itemId, r, false, {}, Cursor::Pointer});
             Look item;
             item.font = 14;
             item.opacity = appear;
@@ -1009,6 +1066,9 @@ void render(View& view, const StyleSheetData* sheet) {
         std::erase_if(view.morphs,
                       [&](auto& entry) { return view.frame - entry.second.seen > 300; });
     }
+    if (!view.hover.empty() && !view.target(view.hover))
+        view.hover.clear();
+    view.updateCursor();
     if (view.animating)
         view.dirty = true; // keep frames coming while something is moving
     view.justPressed.clear();
@@ -1075,13 +1135,14 @@ bool Clickable(std::string id, Options o, Content f) {
         l.focus = false;
     }
     node.paint = [l, id, pad = o.padding, focusable = o.focusable,
-                  disabled = o.disabled](Canvas c) {
+                  disabled = o.disabled, cursor = o.cursor](Canvas c) {
         auto& v = current->view;
         ScopedPaint paint(current->cr, c);
         Rect r = bounds(c, pad);
         l.panel(current->cr, r);
         if (!disabled)
-            v.targets.push_back({id, r, focusable, clipUnit(c)});
+            v.targets.push_back({id, r, focusable, clipUnit(c),
+                                 cursor == Cursor::Auto ? Cursor::Pointer : cursor});
     };
     auto* parent = std::exchange(frame.parent, &node);
     f();
@@ -1124,7 +1185,8 @@ bool Select(std::string& value, const std::vector<std::string>& items, Options o
             }
             l.label(current->cr, text, content);
             if (!o.disabled)
-                v.targets.push_back({id, r, o.focusable, clipUnit(c)});
+                v.targets.push_back({id, r, o.focusable, clipUnit(c),
+                                     o.cursor == Cursor::Auto ? Cursor::Pointer : o.cursor});
             v.anchors[id] = r;
         }));
     bool changed = false;
@@ -1238,7 +1300,8 @@ bool Segmented(std::string id, int& selected, const std::vector<std::string>& it
                 l.center = true;
                 l.panel(cr, rects[i]);
                 l.label(cr, items[i], rects[i]);
-                v.targets.push_back({chipId, rects[i], true, clipUnit(c)});
+                v.targets.push_back({chipId, rects[i], true, clipUnit(c),
+                                     o.cursor == Cursor::Auto ? Cursor::Pointer : o.cursor});
             }
         }));
     return changed;
@@ -1342,7 +1405,7 @@ TabEvent TabBar(int active, const std::vector<Tab>& items, Tabs o) {
                     Rect r = bounds(c);
                     auto* cr = current->cr;
                     l.panel(cr, r);
-                    v.targets.push_back({id, r, false, clipUnit(c)});
+                    v.targets.push_back({id, r, false, clipUnit(c), Cursor::Pointer});
                     float right = r.x + r.width;
                     auto text = l;
                     text.center = false;
@@ -1352,7 +1415,8 @@ TabEvent TabBar(int active, const std::vector<Tab>& items, Tabs o) {
                     Effects::get(cr)->ink.push_back(r);
                     Rect button{right - 27, r.y + 7, 24, 24};
                     if (o.closable)
-                        v.targets.push_back({id + ".close", button, false, clipUnit(c)});
+                        v.targets.push_back(
+                            {id + ".close", button, false, clipUnit(c), Cursor::Pointer});
                     if (item.modified && (!hot || !o.closable)) {
                         source(cr, l.ink);
                         cairo_arc(cr, right - 15, r.y + 19, 3.5, 0, 2 * G_PI);
@@ -1621,7 +1685,12 @@ bool field(std::string& text, std::string hint, Options o, bool multi, EditorOpt
                                             {170, 38}, [=, &text, &ed, &v](Canvas c) {
                                                 ScopedPaint paint(current->cr, c);
                                                 auto r = bounds(c);
-                                                v.targets.push_back({id, r, true, clipUnit(c)});
+                                                v.targets.push_back(
+                                                    {id, r, true, clipUnit(c),
+                                                     multi ? props.cursor
+                                                           : (o.cursor == Cursor::Auto
+                                                                  ? Cursor::Text
+                                                                  : o.cursor)});
                                                 if (!ed.events.empty())
                                                     v.dirty = true;
                                                 ed.paint(current->cr, r, l, text,
@@ -1773,7 +1842,7 @@ void Viewport(std::string id, std::function<void(const Framebuffer&)> draw,
         buffer.frame.input.mouse = {c.input.mouse.x * c.scale, c.input.mouse.y * c.scale};
         buffer.frame.hovered = c.input.mouse.x >= 0 && c.input.mouse.y >= 0 &&
                                c.input.mouse.x < c.size.x && c.input.mouse.y < c.size.y;
-        v.targets.push_back({id, bounds(c), false, clipUnit(c)});
+        v.targets.push_back({id, bounds(c), false, clipUnit(c), Cursor::Default});
         draw(buffer.frame);
         imageCommand(c, buffer.frame.texture, options, buffer.frame.glTexture);
     }));

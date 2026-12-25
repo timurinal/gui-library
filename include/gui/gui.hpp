@@ -25,6 +25,7 @@ struct WindowOptions {
     OpenGLSurface* openGL = nullptr;
     PresentMode presentMode = PresentMode::Vsync;
 };
+enum class Cursor { Auto, Default, Pointer, Text, ResizeHorizontal, ResizeVertical, Move };
 struct Options {
     Size width = Size::Fit(), height = Size::Fit();
     float padding = 0, gap = 0;
@@ -39,6 +40,8 @@ struct Options {
     float maxWidth = 0;
     // Cross-axis alignment inside Row and Column containers.
     Align align = Align::Start;
+    // Pointer shape while hovering. Auto uses Pointer for buttons and Text for fields.
+    Cursor cursor = Cursor::Auto;
 };
 struct Update {
     std::vector<std::function<void()>> callbacks;
@@ -101,6 +104,8 @@ struct EditorOptions {
     bool tabIndent = false;
     // Hint shown while a multi-line editor is empty.
     std::string placeholder;
+    // Pointer shape while hovering the editor.
+    Cursor cursor = Cursor::Text;
 };
 // Both return true on the frame after Enter submits the field.
 bool TextEditor(std::string& text, EditorOptions options = {});

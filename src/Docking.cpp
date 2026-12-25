@@ -238,7 +238,9 @@ struct DockSpace::State : std::enable_shared_from_this<State> {
                             .height = n.horizontal ? Fill() : Fixed(6),
                             .css = "background:#dfe2ea;border-radius:1",
                             .id = splitter,
-                            .focusable = false});
+                            .focusable = false,
+                            .cursor = n.horizontal ? Cursor::ResizeHorizontal
+                                                   : Cursor::ResizeVertical});
                 detail::dockHandle(splitter);
                 draw(n.children[1], path + "1", portion(1 - n.ratio));
                 return;

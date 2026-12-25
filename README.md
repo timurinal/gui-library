@@ -199,6 +199,17 @@ when everything settles. An infinite animation keeps rendering until the
 widgets using it stop being drawn. Menu and Select popups fade and slide in
 with the same easing when opened.
 
+### Cursors
+
+Hovering updates the system cursor with the interaction: `SearchBox` and
+`TextEditor` show the text I-beam, buttons, `Clickable` containers, `Select`
+and `Segmented` chips show the pointing hand, and menu/select popup items show
+the pointing hand. Dock splitters show horizontal or vertical resize cursors,
+and leaving the window or hovering an inert area resets the default arrow.
+`Options::cursor` (and `EditorOptions::cursor`) overrides it with `Auto`,
+`Default`, `Pointer`, `Text`, `ResizeHorizontal`, `ResizeVertical` or `Move`;
+`Auto` picks Pointer for buttons and Text for fields.
+
 ### Scrolling, lists and wrapping
 
 `Text` and `Heading` wrap when `.wrap = true` is set and report the height
