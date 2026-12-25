@@ -11,9 +11,15 @@ void require(bool ok, const char* message) {
 
 int main(int, char**) {
     App app;
-    auto w = app.createWindow("Controls", {.width = 460, .height = 320});
+    app.setStyleSheet(R"(
+        Segment {color:#555555}
+        SegmentActive {color:#111111}
+        SegmentIndicator {background:#dddddd;border-radius:8}
+    )");
+    auto w = app.createWindow("Controls", {.width = 460, .height = 420});
     std::string model = "gpt-5.4";
-    int changed = 0, cards = 0;
+    const std::vector<std::string> segments{"One", "Two", "Three"};
+    int changed = 0, cards = 0, segment = 0, segmentChanges = 0;
     w.update += [&] {
         Column({.width = Fill(), .height = Fill(), .padding = 16, .gap = 12}, [&] {
             Row({.gap = 8}, [&] {
@@ -30,6 +36,8 @@ int main(int, char**) {
                                   .disabled = true},
                           [&] { Text("Disabled card", {.width = Fill()}); }))
                 ++cards;
+            if (Segmented("seg", segment, segments, {.height = Fixed(32), .padding = 10, .gap = 6}))
+                ++segmentChanges;
         });
     };
     auto* handle = w.nativeHandle();
@@ -145,6 +153,26 @@ int main(int, char**) {
                 return;
             if (!settle())
                 return;
+            click("seg.2");
+            next();
+            break;
+        case 9:
+            if (segmentChanges < 1)
+                return;
+            if (!settle())
+                return;
+            require(segment == 2 && segmentChanges == 1, "Segmented click did not select");
+            w.saveFrame("segmented.png");
+            w.focus("seg.1");
+            key(SDLK_RETURN);
+            next();
+            break;
+        case 10:
+            if (segmentChanges < 2)
+                return;
+            if (!settle())
+                return;
+            require(segment == 1 && segmentChanges == 2, "Segmented keyboard select failed");
             w.close();
             return;
         }

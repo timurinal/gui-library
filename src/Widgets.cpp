@@ -117,6 +117,7 @@ struct View {
     bool focusVisible = false;
     bool menu = false;
     std::string menuCursor;
+    double menuOpened = 0;
     Rect popup{};
     void setFocus(std::string id, bool keyboard = true) {
         space.clear();
@@ -150,6 +151,7 @@ struct View {
         Rect anchor;
         std::vector<std::string> options;
         int cursor = 0;
+        double openedAt = 0;
     } dropdown;
     std::map<std::string, Rect> anchors; // last painted rect per Select id
     std::string chosenId;
@@ -160,6 +162,13 @@ struct View {
     bool animating = false;
     const Keyframes* keyframes = nullptr;
     std::map<std::string, AnimState> anims;
+    struct Morph {
+        Rect from, to, current;
+        double start = 0, duration = 0;
+        bool valid = false;
+        std::uint64_t seen = 0;
+    };
+    std::map<std::string, Morph> morphs;
     Look animatedLook(const std::string& id, Look target) {
         if (id.empty())
             return target;
@@ -715,6 +724,7 @@ struct ScopedPaint {
 void group(bool row, Options o, Content f) {
     auto& frame = *current;
     Style s{o.width, o.height, o.padding, o.gap};
+    s.align = o.align;
     Layout node = row ? gui::Row(s, {}) : gui::Column(s, {});
     auto l = style(row ? "Row" : "Column", o, o.id);
     if (!o.id.empty())
@@ -836,7 +846,13 @@ void render(View& view, const std::string& sheet, const Keyframes* keyframes) {
         view.preview.reset();
     }
     if (view.menu) {
-        float x = view.popup.x, y = view.popup.y;
+        float raw = std::clamp(float((view.now - view.menuOpened) / 160.0), 0.f, 1.f);
+        Easing ease;
+        ease.kind = Easing::EaseOut;
+        float appear = ease(raw);
+        if (raw < 1)
+            view.animating = true;
+        float x = view.popup.x, y = view.popup.y + (1 - appear) * 7;
         int rows = 0;
         for (auto& m : view.menus)
             rows += 1 + int(m.actions.size());
@@ -845,11 +861,13 @@ void render(View& view, const std::string& sheet, const Keyframes* keyframes) {
         bg.apply("background:#ffffffe6;border-radius:14;border:1px solid #ffffffcc;"
                  "box-shadow:0 2px 6px #15234714, 0 12px 34px #1523472a;"
                  "backdrop-filter:blur(18px) saturate(1.5)");
+        bg.opacity = appear;
         bg.panel(frame.cr, {x, y, 222, rows * step + 16});
         y += 8;
         for (auto& m : view.menus) {
             Look section;
             section.apply("font-size:12;font-weight:700;color:#78829a");
+            section.opacity = appear;
             section.label(frame.cr, m.name, {x + 16, y, 180, step});
             y += step;
             for (auto& action : m.actions) {
@@ -860,8 +878,10 @@ void render(View& view, const std::string& sheet, const Keyframes* keyframes) {
                 item.font = 14;
                 if (view.hover == id || view.menuCursor == id) {
                     item.apply("background:#e9edfa;border-radius:7");
+                    item.opacity = appear;
                     item.panel(frame.cr, r);
                 }
+                item.opacity = appear;
                 item.label(frame.cr, action.label, {x + 16, y, 148, step});
                 if (action.shortcut)
                     section.label(frame.cr, std::string("Ctrl+") + SDL_GetKeyName(action.shortcut),
@@ -877,9 +897,15 @@ void render(View& view, const std::string& sheet, const Keyframes* keyframes) {
     }
     if (view.dropdown.open) {
         auto& dd = view.dropdown;
+        float raw = std::clamp(float((view.now - dd.openedAt) / 160.0), 0.f, 1.f);
+        Easing ease;
+        ease.kind = Easing::EaseOut;
+        float appear = ease(raw);
+        if (raw < 1)
+            view.animating = true;
         int n = int(dd.options.size());
         float step = 30, width = std::max(dd.anchor.width, 150.f);
-        float x = dd.anchor.x, y = dd.anchor.y + dd.anchor.height + 4;
+        float x = dd.anchor.x, y = dd.anchor.y + dd.anchor.height + 4 + (1 - appear) * 7;
         float height = n * step + 8;
         if (x + width > canvas.size.x - 8)
             x = std::max(8.f, canvas.size.x - width - 8);
@@ -889,6 +915,7 @@ void render(View& view, const std::string& sheet, const Keyframes* keyframes) {
         bg.apply("background:#ffffffe6;border-radius:14;border:1px solid #ffffffcc;"
                  "box-shadow:0 2px 6px #15234714, 0 12px 34px #1523472a;"
                  "backdrop-filter:blur(18px) saturate(1.5)");
+        bg.opacity = appear;
         bg.panel(frame.cr, {x, y, width, height});
         for (int i = 0; i < n; ++i) {
             std::string itemId = "select." + dd.id + "." + std::to_string(i);
@@ -896,9 +923,12 @@ void render(View& view, const std::string& sheet, const Keyframes* keyframes) {
             view.targets.push_back({itemId, r});
             Look item;
             item.font = 14;
+            item.opacity = appear;
             if (view.hover == itemId || dd.cursor == i) {
                 item.apply("background:#e9edfa;border-radius:8");
+                item.opacity = appear;
                 item.panel(frame.cr, r);
+                item.opacity = appear;
             }
             item.label(frame.cr, dd.options[i], {x + 12, r.y, width - 24, step});
             if (view.click == itemId) {
@@ -915,8 +945,11 @@ void render(View& view, const std::string& sheet, const Keyframes* keyframes) {
         view.drop.clear();
         view.dirty = true;
     }
-    if (view.frame % 300 == 0)
+    if (view.frame % 300 == 0) {
         std::erase_if(view.anims, [&](auto& entry) { return view.frame - entry.second.seen > 300; });
+        std::erase_if(view.morphs,
+                      [&](auto& entry) { return view.frame - entry.second.seen > 300; });
+    }
     if (view.animating)
         view.dirty = true; // keep frames coming while something is moving
     view.justPressed.clear();
@@ -1053,12 +1086,102 @@ bool Select(std::string& value, const std::vector<std::string>& items, Options o
             v.dropdown.open = true;
             v.dropdown.id = id;
             v.dropdown.anchor = v.anchors[id];
+            v.dropdown.openedAt = v.now;
             v.dropdown.options = items;
             auto it = std::ranges::find(items, value);
             v.dropdown.cursor = it == items.end() ? 0 : int(it - items.begin());
             v.menu = false;
         }
     }
+    return changed;
+}
+bool Segmented(std::string id, int& selected, const std::vector<std::string>& items, Options o) {
+    auto& frame = *current;
+    auto& v = frame.view;
+    if (items.empty())
+        return false;
+    if (selected < 0 || selected >= int(items.size()))
+        selected = 0;
+    Look normalLook = style("Segment", {}, id + ".normal");
+    Look activeLook = style("SegmentActive", {}, id + ".active");
+    float pad = o.padding, gap = o.gap;
+    float height = o.height.mode == Size::Mode::Fixed ? o.height.value : 32.f;
+    std::vector<float> widths(items.size());
+    float total = 0;
+    for (size_t i = 0; i < items.size(); ++i) {
+        float w = std::max(normalLook.label(frame.cr, items[i]).x,
+                           activeLook.label(frame.cr, items[i]).x);
+        widths[i] = w + 2 * pad;
+        total += widths[i] + (i ? gap : 0);
+    }
+    bool changed = false;
+    for (int i = 0; i < int(items.size()); ++i) {
+        if (v.click == id + "." + std::to_string(i)) {
+            v.click.clear();
+            v.dirty = true;
+            if (selected != i) {
+                selected = i;
+                changed = true;
+            }
+        }
+    }
+    Options inner;
+    inner.width = o.width.mode == Size::Mode::Fit ? Size::Fixed(total) : o.width;
+    inner.height = Size::Fixed(height);
+    frame.parent->children.push_back(Box(
+        {.width = inner.width, .height = inner.height}, {total, height},
+        [=, &selected, &v](Canvas c) {
+            auto* cr = current->cr;
+            ScopedPaint paint(cr, c);
+            Rect box = bounds(c);
+            std::vector<Rect> rects(items.size());
+            float x = box.x;
+            for (size_t i = 0; i < items.size(); ++i) {
+                rects[i] = {x, box.y, widths[i], box.height};
+                x += widths[i] + gap;
+            }
+            int index = std::clamp(selected, 0, int(items.size()) - 1);
+            Rect target = rects[index];
+            View::Morph& m = v.morphs["seg:" + id];
+            m.seen = v.frame;
+            if (!m.valid) {
+                m.from = m.to = m.current = target;
+                m.start = v.now;
+                m.duration = 0;
+                m.valid = true;
+            } else if (m.to.x != target.x || m.to.y != target.y || m.to.width != target.width ||
+                       m.to.height != target.height) {
+                m.from = m.current;
+                m.to = target;
+                m.start = v.now;
+                m.duration = 240;
+            }
+            if (m.duration > 0 && v.now < m.start + m.duration) {
+                Easing ease;
+                ease.kind = Easing::EaseOut;
+                float t = ease(std::clamp(float((v.now - m.start) / m.duration), 0.f, 1.f));
+                m.current = {m.from.x + (m.to.x - m.from.x) * t,
+                             m.from.y + (m.to.y - m.from.y) * t,
+                             m.from.width + (m.to.width - m.from.width) * t,
+                             m.from.height + (m.to.height - m.from.height) * t};
+                v.animating = true;
+            } else {
+                m.current = m.to;
+                m.duration = 0;
+            }
+            Look indicator = style("SegmentIndicator", {});
+            indicator.panel(cr, m.current);
+            for (int i = 0; i < int(items.size()); ++i) {
+                std::string chipId = id + "." + std::to_string(i);
+                bool active = i == selected;
+                Look l = style(active ? "SegmentActive" : "Segment", {}, chipId);
+                l = v.animatedLook(chipId, l);
+                l.center = true;
+                l.panel(cr, rects[i]);
+                l.label(cr, items[i], rects[i]);
+                v.targets.push_back({chipId, rects[i], true, clipUnit(c)});
+            }
+        }));
     return changed;
 }
 App::App() = default;
@@ -1411,6 +1534,8 @@ void MenuButton() {
     if (Button("☰", {.id = "menu.toggle"})) {
         v.menu = !v.menu;
         v.menuCursor.clear();
+        if (v.menu)
+            v.menuOpened = v.now;
     }
     auto& node = current->parent->children.back();
     node.paint = [draw = node.paint, &v](Canvas c) {

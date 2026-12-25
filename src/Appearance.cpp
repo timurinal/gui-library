@@ -157,10 +157,20 @@ bool sameColor(Color a, Color b) {
     return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
 }
 Color mixColor(Color a, Color b, float t) {
+    // Interpolate premultiplied so fading from transparent does not sweep
+    // through dark grey on the way to a light colour.
+    t = std::clamp(t, 0.f, 1.f);
+    float aa = a.a / 255.f, ba = b.a / 255.f;
+    float alpha = aa + (ba - aa) * t;
+    if (alpha <= 1e-4f)
+        return {0, 0, 0, 0};
     auto mix = [&](Uint8 x, Uint8 y) {
-        return Uint8(std::lround(x + (y - x) * t));
+        float px = x * aa, py = y * ba;
+        float premul = px + (py - px) * t;
+        return Uint8(std::clamp(std::lround(premul / alpha), 0l, 255l));
     };
-    return {mix(a.r, b.r), mix(a.g, b.g), mix(a.b, b.b), mix(a.a, b.a)};
+    return {mix(a.r, b.r), mix(a.g, b.g), mix(a.b, b.b),
+            Uint8(std::clamp(std::lround(alpha * 255.f), 0l, 255l))};
 }
 float mixFloat(float a, float b, float t) { return a + (b - a) * t; }
 } // namespace

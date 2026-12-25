@@ -74,4 +74,13 @@ int main() {
     auto once = ctx.automatic().measure(paddedTree, -1);
     auto twice = ctx.automatic().measure(paddedTree, -1);
     require(once.x == 111 && once.y == 34 && twice.x == 111 && twice.y == 34);
+    // Cross-axis alignment centres or ends smaller children.
+    ctx.beginFrame({200, 100}, 1);
+    Layout aligned = Row(Style{.width = Size::Fixed(100), .height = Size::Fixed(40),
+                               .align = Align::Center},
+                         {Box({.width = Size::Fixed(20), .height = Size::Fixed(10), .background = {7}}),
+                          Box({.width = Size::Fixed(20), .height = Size::Fixed(30), .background = {8}})});
+    ctx.automatic().layout(std::move(aligned));
+    auto boxes = ctx.drawList().commands();
+    require(boxes.size() == 2 && boxes[0].pixels.y == 15 && boxes[1].pixels.y == 5);
 }

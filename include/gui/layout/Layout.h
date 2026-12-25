@@ -14,6 +14,7 @@ struct Size {
     static constexpr Size Fixed(float value) { return {Mode::Fixed, value}; }
 };
 
+enum class Align { Start, Center, End };
 struct Style {
     Size width = Size::Fill();
     Size height = Size::Fill();
@@ -22,6 +23,8 @@ struct Style {
     Color background{0, 0, 0, 0};
     // Upper bound on the resolved width, for Fit and Fill widths. Zero is no cap.
     float maxWidth{};
+    // Cross-axis placement of children that are smaller than the container.
+    Align align = Align::Start;
 };
 
 struct Layout {

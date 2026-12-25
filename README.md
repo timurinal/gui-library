@@ -132,6 +132,28 @@ if (gui::Select(model, {"gpt-5.4", "gpt-5.4-mini", "local"}, {.id = "model"}))
 ```
 
 `TextEditor` accepts `EditorOptions::placeholder` for its hint text while empty.
+
+`Segmented(id, selected, items, options)` draws a row of chips with an
+indicator that slides and morphs its width to the selected chip using an
+eased transition, while labels fade between their state colours. Style it
+with `Segment`, `SegmentActive` and `SegmentIndicator` rules; `options.padding`
+is the horizontal inset inside each chip, `gap` spaces chips and `height`
+sets the chip height.
+
+```cpp
+int mode = 0;
+if (gui::Segmented("mode", mode, {"Cowork", "Research", "Coding"},
+                   {.height = gui::Fixed(32), .padding = 12, .gap = 6}))
+    restart(mode);
+```
+
+```css
+Segment { color:#3c4250; font-size:13px; transition: color 160ms ease }
+Segment:hover { color:#14161c }
+SegmentActive { color:#14161c; font-weight:600; font-size:13px }
+SegmentIndicator { background:#fff; border:1px solid #e4e7ee; border-radius:17px;
+                   box-shadow:0 1px 2px #1b243a0a, 0 4px 12px #1b243a14 }
+```
 Both fields use their computed id (`id` for `TextEditor`, `options.id` or
 `search` for `SearchBox`) for `#id` rules, including `:focus`. Defining a
 `:focus` rule suppresses the default focus ring, so a composer can show only
@@ -174,7 +196,8 @@ widgets that are reordered or animated as a group (`Clickable`, `Row`,
 `Column`). While any transition or keyframe is running, the library requests
 frames itself (synced to the compositor) and returns to sleeping for events
 when everything settles. An infinite animation keeps rendering until the
-widgets using it stop being drawn.
+widgets using it stop being drawn. Menu and Select popups fade and slide in
+with the same easing when opened.
 
 ### Scrolling, lists and wrapping
 
@@ -470,6 +493,8 @@ frame.automatic().layout(Column({.padding=16, .gap=12}, {
 ```
 
 - Row places children left to right. Column places them top to bottom.
+  `Options::align` (Start, Center, End) places smaller children across the
+  other axis, for example centring buttons of different heights in a row.
 - Fill is the default on each axis. Siblings share remaining main-axis space
   equally and stretch across the other axis.
 - Fit measures children plus padding and gaps. A Box takes an optional intrinsic

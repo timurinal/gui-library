@@ -32,6 +32,8 @@ struct Options {
     bool disabled = false;
     // Caps the width a wrapping label or a container takes, in units. Zero is no cap.
     float maxWidth = 0;
+    // Cross-axis alignment inside Row and Column containers.
+    Align align = Align::Start;
 };
 struct Update {
     std::vector<std::function<void()>> callbacks;
@@ -164,6 +166,12 @@ bool Clickable(std::string id, Options options, Content children);
 // Click or Return opens it; Up, Down, Return and Escape work in the popup.
 // Returns true on the frame after a new option is chosen.
 bool Select(std::string& value, const std::vector<std::string>& items, Options options = {});
+// A segmented chip selector. The selected chip has a sliding, morphing
+// indicator behind it. Style with Segment, SegmentActive and SegmentIndicator
+// rules; options.padding is the horizontal inset inside each chip, gap spaces
+// chips and height sets the chip height. Returns true when selection changes.
+bool Segmented(std::string id, int& selected, const std::vector<std::string>& items,
+               Options options = {});
 constexpr Size Fill() { return Size::Fill(); }
 constexpr Size Fixed(float value) { return Size::Fixed(value); }
 constexpr Size Fit() { return Size::Fit(); }

@@ -139,13 +139,20 @@ void arrange(const Layout& node, Canvas canvas) {
     }
     const float share = fills ? std::max(0.f, remaining) / fills : 0;
     float offset = 0;
+    const float crossSize = row ? inner.size.y : inner.size.x;
     for (size_t i = 0; i < node.children.size(); ++i) {
         const auto& child = node.children[i];
         const float w = resolve(child.style.width, child.intrinsic.x,
                                 row ? share * weight(child) : inner.size.x);
         const float h = resolve(child.style.height, child.intrinsic.y,
                                 row ? inner.size.y : share * weight(child));
-        Rect bounds{row ? offset : 0, row ? 0 : offset, w, h};
+        const float childCross = row ? h : w;
+        float cross = 0;
+        if (s.align == Align::Center)
+            cross = (crossSize - childCross) / 2;
+        else if (s.align == Align::End)
+            cross = crossSize - childCross;
+        Rect bounds{row ? offset : cross, row ? cross : offset, w, h};
         arrange(child, subview(inner, bounds));
         if (node.placed)
             node.placed(i, bounds);
