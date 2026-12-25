@@ -1245,7 +1245,11 @@ bool field(std::string& text, std::string hint, Options o, bool multi, EditorOpt
     ed.multiline = multi;
     ed.submitOnEnter = props.submitOnEnter;
     ed.tabIndent = props.tabIndent;
-    Look l = style(multi ? "TextEditor" : "SearchBox", o, id);
+    // Fields are addressed by their computed id, so #id rules (including
+    // :focus) style TextEditor and SearchBox too.
+    Options styled = o;
+    styled.id = id;
+    Look l = style(multi ? "TextEditor" : "SearchBox", styled, id);
     if (multi && props.fontSize > 0)
         l.font = props.fontSize;
     current->parent->children.push_back(Box({multi ? Fill() : o.width, multi ? Fill() : o.height},

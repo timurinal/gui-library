@@ -132,6 +132,10 @@ if (gui::Select(model, {"gpt-5.4", "gpt-5.4-mini", "local"}, {.id = "model"}))
 ```
 
 `TextEditor` accepts `EditorOptions::placeholder` for its hint text while empty.
+Both fields use their computed id (`id` for `TextEditor`, `options.id` or
+`search` for `SearchBox`) for `#id` rules, including `:focus`. Defining a
+`:focus` rule suppresses the default focus ring, so a composer can show only
+its caret.
 
 ### Scrolling, lists and wrapping
 
