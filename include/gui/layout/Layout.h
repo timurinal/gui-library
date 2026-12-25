@@ -31,6 +31,10 @@ struct Layout {
     std::function<void(Canvas)> paint{};
     // Reports each child's index and arranged bounds inside the padded area.
     std::function<void(size_t, Rect)> placed{};
+    // Leaf content whose height depends on its width, such as wrapped text.
+    // Receives the content width in units, or a negative width to measure
+    // unconstrained. Returns the content size. Intrinsic is used otherwise.
+    std::function<Vec2(float)> reflow{};
 };
 
 Layout Row(Style style, std::vector<Layout> children);

@@ -15,8 +15,9 @@
 namespace gui {
 struct Target {
     std::string id;
-    Rect bounds;
+    Rect bounds; // canvas units
     bool focusable = false;
+    Rect clip; // canvas units; zero size means unclipped
 };
 struct View {
     Window window;
@@ -67,6 +68,8 @@ struct View {
     Vec2 pointer{};
     std::optional<Rect> preview;
     std::string justPressed, justReleased;
+    // Scrollable regions from the last frame, in layout order (inner ones last).
+    std::vector<std::pair<Rect, Scroll*>> scrolls;
     SDL_Window* owner{};
     Vec2 down{}, ratio{1, 1};
     int minWidth{}, minHeight{};
@@ -119,11 +122,24 @@ struct View {
         if (o.decorations == DecorationMode::ClientSideDecorations)
             window.enable(WindowFlags::ClientSideDecorations);
     }
+    static bool visible(const Target& t) {
+        if (t.bounds.width <= 0 || t.bounds.height <= 0)
+            return false;
+        if (t.clip.width <= 0 || t.clip.height <= 0)
+            return true;
+        return t.bounds.x < t.clip.x + t.clip.width && t.clip.x < t.bounds.x + t.bounds.width &&
+               t.bounds.y < t.clip.y + t.clip.height && t.clip.y < t.bounds.y + t.bounds.height;
+    }
     std::string hit(float x, float y) {
         x *= ratio.x;
         y *= ratio.y;
         for (auto it = targets.rbegin(); it != targets.rend(); ++it) {
-            auto r = it->bounds;
+            const auto& r = it->bounds;
+            const auto& clip = it->clip;
+            if (clip.width > 0 && clip.height > 0 &&
+                (x < clip.x || y < clip.y || x >= clip.x + clip.width ||
+                 y >= clip.y + clip.height))
+                continue;
             if (x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height)
                 return it->id;
         }
@@ -145,7 +161,7 @@ struct View {
                 at = i;
         for (int k = 1; k <= n; ++k) {
             auto& t = targets[(at + (backward ? n - k : k)) % n];
-            if (t.focusable && t.bounds.width > 0 && t.bounds.height > 0) {
+            if (t.focusable && visible(t)) {
                 setFocus(t.id);
                 return;
             }
@@ -276,8 +292,26 @@ struct View {
         }
         if (e.type == SDL_EVENT_TEXT_INPUT && editor && !menu)
             editors[focus].events.push_back({.insert = e.text.text});
-        if (e.type == SDL_EVENT_MOUSE_WHEEL && editors.contains(hover))
-            editors[hover].scroll -= e.wheel.y * 42;
+        if (e.type == SDL_EVENT_MOUSE_WHEEL) {
+            if (editors.contains(hover)) {
+                editors[hover].scroll -= e.wheel.y * 42;
+            } else if (e.wheel.y != 0) {
+                Vec2 p{e.wheel.mouse_x * ratio.x, e.wheel.mouse_y * ratio.y};
+                // Innermost scrollable region under the pointer wins.
+                for (auto it = scrolls.rbegin(); it != scrolls.rend(); ++it) {
+                    auto& r = it->first;
+                    if (p.x >= r.x && p.y >= r.y && p.x < r.x + r.width && p.y < r.y + r.height) {
+                        auto* s = it->second;
+                        s->offset -= e.wheel.y * 48;
+                        s->wheeled = true;
+                        if (e.wheel.y > 0)
+                            s->atEnd = false;
+                        dirty = true;
+                        break;
+                    }
+                }
+            }
+        }
         if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_MIDDLE)
             middle = hit(e.button.x, e.button.y);
         if ((e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP) &&
@@ -400,12 +434,60 @@ Rect bounds(Canvas c, float pad = 0) {
     return {c.origin.x / c.scale - pad, c.origin.y / c.scale - pad, c.size.x + pad * 2,
             c.size.y + pad * 2};
 }
+Rect clipUnit(const Canvas& c) {
+    if (c.clip.width <= 0 || c.clip.height <= 0)
+        return {};
+    return {c.clip.x / c.scale, c.clip.y / c.scale, c.clip.width / c.scale,
+            c.clip.height / c.scale};
+}
+Rect intersectClip(Rect a, Rect b) {
+    if (a.width <= 0 || a.height <= 0)
+        return b;
+    if (b.width <= 0 || b.height <= 0)
+        return a;
+    float x = std::max(a.x, b.x), y = std::max(a.y, b.y);
+    float r = std::min(a.x + a.width, b.x + b.width),
+          bottom = std::min(a.y + a.height, b.y + b.height);
+    return {x, y, std::max(0.f, r - x), std::max(0.f, bottom - y)};
+}
+// Narrows painting to the canvas clip (physical pixels) for both cairo and the
+// GPU effects. Pending text is flushed before a clip changes, so text drawn
+// outside a scroll view keeps its own unbounded clip.
+struct ScopedPaint {
+    cairo_t* cr;
+    Effects* fx;
+    Rect outer;
+    bool saved = false;
+    ScopedPaint(cairo_t* cr, const Canvas& c) : cr(cr), fx(Effects::get(cr)), outer(fx->clip) {
+        bool same = c.clip.x == outer.x && c.clip.y == outer.y && c.clip.width == outer.width &&
+                    c.clip.height == outer.height;
+        if (!same)
+            fx->flush(cr);
+        if (c.clip.width > 0 && c.clip.height > 0) {
+            cairo_save(cr);
+            cairo_identity_matrix(cr);
+            cairo_rectangle(cr, c.clip.x, c.clip.y, c.clip.width, c.clip.height);
+            cairo_clip(cr);
+            cairo_scale(cr, c.scale, c.scale);
+            saved = true;
+        }
+        fx->clip = c.clip;
+    }
+    ~ScopedPaint() {
+        fx->clip = outer;
+        if (saved)
+            cairo_restore(cr);
+    }
+};
 void group(bool row, Options o, Content f) {
     auto& frame = *current;
     Style s{o.width, o.height, o.padding, o.gap};
     Layout node = row ? gui::Row(s, {}) : gui::Column(s, {});
     auto l = style(row ? "Row" : "Column", o);
-    node.paint = [l, p = o.padding](Canvas c) { l.panel(current->cr, bounds(c, p)); };
+    node.paint = [l, p = o.padding](Canvas c) {
+        ScopedPaint paint(current->cr, c);
+        l.panel(current->cr, bounds(c, p));
+    };
     auto* parent = std::exchange(frame.parent, &node);
     f();
     frame.parent = parent;
@@ -417,12 +499,14 @@ bool label(std::string type, std::string text, Options o) {
     std::string id =
         button ? (o.id.empty() ? text + "##" + std::to_string(frame.next++) : o.id) : "";
     auto l = style(type, o, id);
+    l.wrap = o.wrap;
     auto size = l.label(frame.cr, text);
     if (button) {
         size.x = std::max(40.f, size.x + 28);
         size.y = std::max(38.f, size.y + 16);
     }
-    frame.parent->children.push_back(Box({o.width, o.height, o.padding}, size, [=](Canvas c) {
+    Layout box = Box({o.width, o.height, o.padding}, size, [=](Canvas c) {
+        ScopedPaint paint(current->cr, c);
         auto r = bounds(c, o.padding);
         l.panel(current->cr, r);
         auto content = bounds(c);
@@ -432,8 +516,15 @@ bool label(std::string type, std::string text, Options o) {
         }
         l.label(current->cr, text, content);
         if (button)
-            current->view.targets.push_back({id, r, o.focusable});
-    }));
+            current->view.targets.push_back({id, r, o.focusable, clipUnit(c)});
+    });
+    if (o.wrap && !button) {
+        // Wrapped text reports its height for whatever width layout assigns it.
+        box.reflow = [measure = l, text, cr = frame.cr](float width) {
+            return measure.label(cr, text, {0, 0, width > 0 ? width : 0, 0});
+        };
+    }
+    frame.parent->children.push_back(std::move(box));
     if (button && frame.view.click == id) {
         frame.view.click.clear();
         frame.view.dirty = true;
@@ -477,6 +568,7 @@ void render(View& view, const std::string& sheet) {
     cairo_scale(frame.cr, canvas.scale, canvas.scale);
     style("Window", {}).panel(frame.cr, {0, 0, w / canvas.scale, h / canvas.scale});
     view.targets.clear();
+    view.scrolls.clear();
     view.activeViewports.clear();
     view.draggable.clear();
     for (auto& callback : view.titleBar.callbacks)
@@ -682,10 +774,11 @@ TabEvent TabBar(int active, const std::vector<Tab>& items, Tabs o) {
                 result = {TabEvent::Move, from, i};
             current->parent->children.push_back(
                 Box({Fixed(o.width), Fixed(38)}, {}, [=, &v](Canvas c) {
+                    ScopedPaint paint(current->cr, c);
                     Rect r = bounds(c);
                     auto* cr = current->cr;
                     l.panel(cr, r);
-                    v.targets.push_back({id, r});
+                    v.targets.push_back({id, r, false, clipUnit(c)});
                     float right = r.x + r.width;
                     auto text = l;
                     text.center = false;
@@ -695,7 +788,7 @@ TabEvent TabBar(int active, const std::vector<Tab>& items, Tabs o) {
                     Effects::get(cr)->ink.push_back(r);
                     Rect button{right - 27, r.y + 7, 24, 24};
                     if (o.closable)
-                        v.targets.push_back({id + ".close", button});
+                        v.targets.push_back({id + ".close", button, false, clipUnit(c)});
                     if (item.modified && (!hot || !o.closable)) {
                         source(cr, l.ink);
                         cairo_arc(cr, right - 15, r.y + 19, 3.5, 0, 2 * G_PI);
@@ -765,6 +858,154 @@ void Sidebar(Options o, Content f) {
     Column(o, f);
 }
 void StatusBar(Content f) { Row({.width = Fill(), .padding = 4, .gap = 20}, f); }
+namespace {
+void updateScroll(Scroll& s, float contentHeight, float boxHeight) {
+    float maxOffset = std::max(0.f, contentHeight - boxHeight);
+    if (s.stick && s.atEnd && !s.wheeled)
+        s.offset = maxOffset;
+    s.offset = std::clamp(s.offset, 0.f, maxOffset);
+    s.atEnd = s.offset >= maxOffset - 0.5f;
+    s.wheeled = false;
+    s.viewport = boxHeight;
+    s.content = contentHeight;
+}
+void paintScrollbar(cairo_t* cr, const Canvas& c, Rect box, float contentHeight, float offset,
+                    float maxOffset) {
+    if (contentHeight <= box.height)
+        return;
+    ScopedPaint paint(cr, c);
+    float barWidth = 6;
+    float x = box.x + box.width - barWidth - 3;
+    float thumb = std::min(box.height, std::max(24.f, box.height * box.height / contentHeight));
+    float y = box.y + (box.height - thumb) * (maxOffset > 0 ? offset / maxOffset : 0);
+    Look bar;
+    bar.apply("background:#8f98b366;border-radius:3");
+    bar.panel(cr, {x, y, barWidth, thumb});
+}
+std::shared_ptr<Layout> buildRow(const std::function<void(int)>& item, int index) {
+    auto row = std::make_shared<Layout>(
+        gui::Column(Style{.width = Size::Fill(), .height = Size::Fit()}, {}));
+    auto* parent = std::exchange(current->parent, row.get());
+    item(index);
+    current->parent = parent;
+    return row;
+}
+} // namespace
+void ScrollView(Scroll& state, Options o, Content f) {
+    auto& v = current->view;
+    // A scroll area needs a bounded extent; Fit defaults to filling it.
+    if (o.width.mode == Size::Mode::Fit)
+        o.width = Fill();
+    if (o.height.mode == Size::Mode::Fit)
+        o.height = Fill();
+    Layout content =
+        gui::Column(Style{.width = Fill(), .height = Fit(), .padding = o.padding, .gap = o.gap}, {});
+    auto* parent = std::exchange(current->parent, &content);
+    f();
+    current->parent = parent;
+    auto body = std::make_shared<Layout>(std::move(content));
+    std::string id = o.id.empty() ? "scroll" : o.id;
+    Look frameStyle = style("ScrollView", o, id);
+    current->parent->children.push_back(Box(
+        {o.width, o.height}, {0, 0}, [=, &state, &v](Canvas c) {
+            auto* cr = current->cr;
+            {
+                ScopedPaint paint(cr, c);
+                frameStyle.panel(cr, bounds(c));
+            }
+            Rect box = bounds(c);
+            if (box.width <= 0 || box.height <= 0)
+                return;
+            Vec2 measured = c.measure(*body, box.width);
+            float contentHeight = measured.y;
+            updateScroll(state, contentHeight, box.height);
+            float maxOffset = std::max(0.f, contentHeight - box.height);
+            v.scrolls.push_back({box, &state});
+            Rect pixels{c.origin.x, c.origin.y, c.size.x * c.scale, c.size.y * c.scale};
+            Canvas view = c;
+            view.origin.y -= state.offset * c.scale;
+            view.size = {box.width, contentHeight};
+            view.clip = intersectClip(c.clip, pixels);
+            if (view.clip.width > 0 && view.clip.height > 0)
+                view.layout(std::move(*body));
+            paintScrollbar(cr, c, box, contentHeight, state.offset, maxOffset);
+        }));
+}
+void ListView(Scroll& state, int count, std::function<void(int)> item, Options o) {
+    auto& v = current->view;
+    if (o.width.mode == Size::Mode::Fit)
+        o.width = Fill();
+    if (o.height.mode == Size::Mode::Fit)
+        o.height = Fill();
+    std::string id = o.id.empty() ? "list" : o.id;
+    Look frameStyle = style("ScrollView", o, id);
+    auto fn = std::make_shared<std::function<void(int)>>(std::move(item));
+    current->parent->children.push_back(Box(
+        {o.width, o.height}, {0, 0}, [=, &state, &v](Canvas c) {
+            auto* cr = current->cr;
+            {
+                ScopedPaint paint(cr, c);
+                frameStyle.panel(cr, bounds(c));
+            }
+            Rect box = bounds(c);
+            if (box.width <= 0 || box.height <= 0)
+                return;
+            float gap = o.gap, pad = o.padding;
+            float width = std::max(0.f, box.width - 2 * pad);
+            if (state.heightWidth != width)
+                state.heights.assign(count, std::numeric_limits<float>::quiet_NaN());
+            else
+                state.heights.resize(count, std::numeric_limits<float>::quiet_NaN());
+            state.heightWidth = width;
+            // Row positions. Rows not measured before are built once and measured.
+            std::vector<float> positions(count);
+            float y = pad;
+            for (int i = 0; i < count; ++i) {
+                positions[i] = y;
+                if (std::isnan(state.heights[i])) {
+                    auto row = buildRow(*fn, i);
+                    state.heights[i] = c.measure(*row, width).y;
+                }
+                y += state.heights[i] + gap;
+            }
+            float contentHeight = count ? y - gap + pad : 2 * pad;
+            updateScroll(state, contentHeight, box.height);
+            float maxOffset = std::max(0.f, contentHeight - box.height);
+            v.scrolls.push_back({box, &state});
+            float top = state.offset, bottom = top + box.height;
+            int first = 0;
+            while (first < count && positions[first] + state.heights[first] < top)
+                ++first;
+            int last = first;
+            while (last < count && positions[last] < bottom)
+                ++last;
+            Layout content = gui::Column(Style{.width = Fill(), .height = Fit()}, {});
+            if (first < last) {
+                float lead = std::max(0.f, positions[first] - state.offset);
+                if (lead > 0)
+                    content.children.push_back(
+                        Box({.width = Fill(), .height = Fixed(lead)}, {}));
+                for (int i = first; i < last; ++i) {
+                    content.children.push_back(std::move(*buildRow(*fn, i)));
+                    if (gap > 0 && i + 1 < last)
+                        content.children.push_back(
+                            Box({.width = Fill(), .height = Fixed(gap)}, {}));
+                }
+                float end = positions[last - 1] + state.heights[last - 1] + gap;
+                if (end < contentHeight)
+                    content.children.push_back(
+                        Box({.width = Fill(), .height = Fixed(contentHeight - end)}, {}));
+            }
+            Rect pixels{c.origin.x, c.origin.y, c.size.x * c.scale, c.size.y * c.scale};
+            Canvas view = c;
+            view.origin.x += pad * c.scale;
+            view.size = {width, contentHeight};
+            view.clip = intersectClip(c.clip, pixels);
+            if (view.clip.width > 0 && view.clip.height > 0)
+                view.layout(std::move(content));
+            paintScrollbar(cr, c, box, contentHeight, state.offset, maxOffset);
+        }));
+}
 void Tree(std::string name, bool& expanded, Content f) {
     if (Button((expanded ? "⌄  " : "›  ") + name, {.width = Fill(),
                                                    .height = Fixed(26),
@@ -807,8 +1048,9 @@ bool field(std::string& text, std::string hint, Options o, bool multi, EditorOpt
         l.font = props.fontSize;
     current->parent->children.push_back(Box({multi ? Fill() : o.width, multi ? Fill() : o.height},
                                             {170, 38}, [=, &text, &ed, &v](Canvas c) {
+                                                ScopedPaint paint(current->cr, c);
                                                 auto r = bounds(c);
-                                                v.targets.push_back({id, r, true});
+                                                v.targets.push_back({id, r, true, clipUnit(c)});
                                                 if (!ed.events.empty())
                                                     v.dirty = true;
                                                 ed.paint(current->cr, r, l, text, hint,
@@ -910,6 +1152,7 @@ void imageCommand(Canvas c, SDL_GPUTexture* texture, ViewportOptions options,
     cmd.glTexture = glTexture;
     cmd.flip = options.flipY;
     cmd.rect = {c.origin.x, c.origin.y, c.size.x * c.scale, c.size.y * c.scale};
+    cmd.clip = c.clip;
     if (options.continuous)
         current->view.dirty = true;
 }
@@ -950,7 +1193,7 @@ void Viewport(std::string id, std::function<void(const Framebuffer&)> draw,
         buffer.frame.input.mouse = {c.input.mouse.x * c.scale, c.input.mouse.y * c.scale};
         buffer.frame.hovered = c.input.mouse.x >= 0 && c.input.mouse.y >= 0 &&
                                c.input.mouse.x < c.size.x && c.input.mouse.y < c.size.y;
-        v.targets.push_back({id, bounds(c)});
+        v.targets.push_back({id, bounds(c), false, clipUnit(c)});
         draw(buffer.frame);
         imageCommand(c, buffer.frame.texture, options, buffer.frame.glTexture);
     }));

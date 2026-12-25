@@ -37,4 +37,19 @@ int main() {
     require(painted);
     require(detail::buttons("X_IAM", true) == "X_IAM");
     require(detail::buttons("close,minimize,maximize", false) == "XIA");
+    // A reflow leaf reports its height for the width layout hands it.
+    Layout wrapped = Box({.width = Size::Fill(), .height = Size::Fit()}, {});
+    wrapped.reflow = [](float width) {
+        return width < 0 ? Vec2{20, 10} : Vec2{width, width < 50 ? 80.f : 40.f};
+    };
+    Layout reflowing = Column({.width = Size::Fill(), .height = Size::Fit(), .padding = 5},
+                              {std::move(wrapped)});
+    ctx.beginFrame({600, 400}, 1);
+    auto wide = ctx.automatic().measure(reflowing, 110);
+    require(wide.x == 110 && wide.y == 50);
+    auto narrow = ctx.automatic().measure(reflowing, 40);
+    require(narrow.x == 40 && narrow.y == 90);
+    // Unconstrained, the natural width applies and the leaf reflows to it.
+    auto natural = ctx.automatic().measure(reflowing);
+    require(natural.x == 30 && natural.y == 90);
 }

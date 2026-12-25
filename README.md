@@ -87,6 +87,41 @@ Ctrl+Tab still leaves. Use `window.focus(id)` to focus a button or field.
 The menu popup works from the keyboard. Up and Down move, Return picks,
 and Escape, Tab or Left closes it.
 
+### Scrolling, lists and wrapping
+
+`Text` and `Heading` wrap when `.wrap = true` is set and report the height
+they need for the width their container gives them. Wrap a vertical stack of
+content in `ScrollView` to scroll it with the wheel or to move it from code
+through the `Scroll` state:
+
+```cpp
+gui::Scroll scroll{.stick = true}; // follow new content while at the end
+gui::ScrollView(scroll, {.padding = 16, .gap = 12, .id = "log"}, [&] {
+    for (auto& line : lines)
+        gui::Text(line, {.width = gui::Fill(), .wrap = true});
+});
+```
+
+`ListView` builds and paints only the rows near the viewport and measures the
+rest once, keeping their heights in `Scroll::heights`. Rows are full width and
+spaced by `Options::gap`:
+
+```cpp
+gui::ListView(transcript, int(messages.size()), [&](int i) {
+    gui::Text(messages[i], {.width = gui::Fill(), .wrap = true});
+}, {.padding = 16, .gap = 12});
+```
+
+`Scroll::invalidate()` (no argument) drops every cached row height after a
+structural change; `invalidate(index)` drops one row after its content changes.
+Appending rows keeps the cache. `scroll.offset`, `scroll.viewport` and
+`scroll.content` are readable after a frame; setting `offset` scrolls from code.
+Wheeling up clears `atEnd`, which stops a `stick` view from following new
+content until it is scrolled back to the end. Scrolling areas need a bounded
+height; their options default to `Fill`. Content, panels and hit testing are
+clipped to the viewport, so rows that scrolled away are invisible and ignore
+clicks. The right edge shows a scrollbar while the content overflows.
+
 ### Docking and engine viewports
 
 Run `./build/studio`. Drag tabs to a pane edge to split it or to its center

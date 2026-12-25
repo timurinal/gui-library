@@ -18,28 +18,80 @@ namespace {
 float gaps(const Layout& node) {
     return node.children.empty() ? 0 : (node.children.size() - 1) * node.style.gap;
 }
+float weight(const Layout& child, bool row) {
+    auto value = (row ? child.style.width : child.style.height).value;
+    return value > 0 ? value : 1.f;
+}
 
-// Fill contributes its natural size to a Fit parent. Resolve the actual
-// share only once the parent has an assigned extent.
-void measure(Layout& node) {
+// Measures node for an available width (negative means unconstrained).
+// Fill children contribute their natural size to a Fit parent. The actual
+// share is resolved only once the parent has an assigned extent. A leaf with
+// a reflow hook, such as wrapped text, reports its height for the width it is
+// given, so containers get the height the wrapped content really needs.
+void measure(Layout& node, float available) {
     const auto& s = node.style;
     for (float v :
          {s.width.value, s.height.value, s.padding, s.gap, node.intrinsic.x, node.intrinsic.y})
         if (!std::isfinite(v) || v < 0)
             throw std::invalid_argument("Invalid layout dimension");
     const bool row = node.axis == Layout::Axis::Horizontal;
-    float main = gaps(node), cross = 0;
+    const float padding = s.padding;
+    auto full = [&](Size size, float content) {
+        return size.mode == Size::Mode::Fixed ? size.value : content + 2 * padding;
+    };
+    if (node.children.empty()) {
+        Vec2 natural = node.reflow ? node.reflow(-1) : node.intrinsic;
+        float naturalWidth = full(s.width, natural.x);
+        float width = s.width.mode == Size::Mode::Fill && available >= 0 ? available : naturalWidth;
+        float contentHeight = node.reflow ? node.reflow(std::max(0.f, width - 2 * padding)).y
+                                          : natural.y;
+        node.intrinsic = {width, full(s.height, contentHeight)};
+        return;
+    }
+    // Natural size first: a Fit parent, or one with no width to hand down,
+    // lays children out at their own natural sizes.
+    float sum = gaps(node), cross = 0;
     for (auto& child : node.children) {
-        measure(child);
-        main += row ? child.intrinsic.x : child.intrinsic.y;
+        measure(child, -1);
+        sum += row ? child.intrinsic.x : child.intrinsic.y;
         cross = std::max(cross, row ? child.intrinsic.y : child.intrinsic.x);
     }
-    if (!node.children.empty())
-        node.intrinsic = row ? Vec2{main, cross} : Vec2{cross, main};
-    auto natural = [&](Size size, float content) {
-        return size.mode == Size::Mode::Fixed ? size.value : content + 2 * s.padding;
-    };
-    node.intrinsic = {natural(s.width, node.intrinsic.x), natural(s.height, node.intrinsic.y)};
+    float naturalWidth = (row ? sum : cross) + 2 * padding;
+    float width = s.width.mode == Size::Mode::Fixed
+                      ? s.width.value
+                      : s.width.mode == Size::Mode::Fill && available >= 0 ? available
+                                                                           : naturalWidth;
+    float contentWidth = std::max(0.f, width - 2 * padding);
+    float contentHeight = 0;
+    if (row) {
+        float remaining = contentWidth - gaps(node), fills = 0;
+        for (auto& child : node.children) {
+            if (child.style.width.mode == Size::Mode::Fill)
+                fills += weight(child, row);
+            else
+                remaining -= child.intrinsic.x;
+        }
+        for (auto& child : node.children) {
+            float childWidth =
+                child.style.width.mode == Size::Mode::Fill
+                    ? (fills ? std::max(0.f, remaining) * weight(child, row) / fills : 0.f)
+                : child.style.width.mode == Size::Mode::Fixed ? child.style.width.value
+                                                              : -1.f;
+            measure(child, childWidth);
+            contentHeight = std::max(contentHeight, child.intrinsic.y);
+        }
+    } else {
+        for (auto& child : node.children) {
+            float childWidth = child.style.width.mode == Size::Mode::Fixed
+                                   ? child.style.width.value
+                               : child.style.width.mode == Size::Mode::Fill ? contentWidth
+                                                                            : -1.f;
+            measure(child, childWidth);
+            contentHeight += child.intrinsic.y;
+        }
+        contentHeight += gaps(node);
+    }
+    node.intrinsic = {width, full(s.height, contentHeight)};
 }
 
 Canvas subview(Canvas canvas, Rect bounds) {
@@ -95,12 +147,12 @@ void arrange(const Layout& node, Canvas canvas) {
 } // namespace
 
 // Qualified: inside these members an unqualified measure() would find itself.
-Vec2 Canvas::measure(Layout& root) const {
-    gui::measure(root);
+Vec2 Canvas::measure(Layout& root, float width) const {
+    gui::measure(root, width);
     return root.intrinsic;
 }
 Vec2 Canvas::layout(Layout root) const {
-    gui::measure(root);
+    gui::measure(root, size.x);
     auto canvas = *this;
     canvas.size = {resolve(root.style.width, root.intrinsic.x, size.x),
                    resolve(root.style.height, root.intrinsic.y, size.y)};

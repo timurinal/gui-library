@@ -3,6 +3,7 @@
 #include <gui/Docking.hpp>
 #include <gui/Gui.h>
 #include <format>
+#include <limits>
 #include <string>
 #include <optional>
 #include <string_view>
@@ -24,6 +25,8 @@ struct Options {
     std::string className, css, id;
     // Buttons join the Tab order unless this is false.
     bool focusable = true;
+    // Text wraps to the width it is given and reports the resulting height.
+    bool wrap = false;
 };
 struct Update {
     std::vector<std::function<void()>> callbacks;
@@ -103,6 +106,29 @@ TabEvent TabBar(int active, const std::vector<Tab>& tabs, Tabs options = {});
 bool TabBar(int& active, const std::vector<std::string>& labels, Tabs options = {});
 void Sidebar(Options options, Content children);
 void StatusBar(Content children);
+struct Scroll {
+    float offset = 0;          // logical units from the top of the content
+    float viewport = 0, content = 0; // sizes from the last frame, in units
+    bool stick = false;        // follow new content while the user is at the end
+    bool atEnd = true;         // cleared when the user scrolls away from the end
+    bool wheeled = false;      // internal: wheel input arrived since the last frame
+    std::vector<float> heights; // ListView row heights, NaN when not measured yet
+    float heightWidth = 0;
+    // Call when an item's height changes, or with no index for any structural change.
+    void invalidate(int index = -1) {
+        if (index >= 0 && index < int(heights.size()))
+            heights[index] = std::numeric_limits<float>::quiet_NaN();
+        else
+            heights.clear();
+    }
+};
+// Scrollable vertical content. Options::padding pads the content and gap spaces
+// its children; className and css style the outer box. Wheel over the view scrolls it.
+void ScrollView(Scroll& scroll, Options options, Content children);
+// Vertical list that only builds and paints the rows near the viewport. Rows are
+// full width and spaced by Options::gap. The item callback builds row content.
+// Call Scroll::invalidate() when a row's height changes.
+void ListView(Scroll& scroll, int count, std::function<void(int)> item, Options options = {});
 void Tree(std::string name, bool& expanded, Content children);
 bool TreeItem(std::string name, bool selected, std::string id);
 Vec2 WindowSize();

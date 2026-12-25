@@ -15,9 +15,10 @@ struct Canvas {
     Rect clip; // Pixels. Zero size means unclipped.
 
     void fillRect(Rect rect, Color color) const;
-    // Fits natural sizes to the canvas without arranging. Returns the root's natural size.
-    Vec2 measure(Layout& root) const;
-    // Arranges and paints. Returns the root's natural size.
+    // Measures a tree for a given available width, or unconstrained when width
+    // is negative, without arranging or painting. Call layout() to paint.
+    Vec2 measure(Layout& root, float width = -1) const;
+    // Arranges and paints. Returns the root's measured size.
     Vec2 layout(Layout root) const;
 };
 

@@ -104,7 +104,10 @@ Vec2 Look::label(cairo_t* cr, const std::string& s, Rect r) const {
     pango_layout_set_text(layout, s.c_str(), -1);
     if (r.width > 0) {
         pango_layout_set_width(layout, int(r.width * PANGO_SCALE));
-        pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
+        if (wrap)
+            pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);
+        else
+            pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
         if (center)
             pango_layout_set_alignment(layout, PANGO_ALIGN_CENTER);
     }
