@@ -109,9 +109,11 @@ mouse and keyboard, and is skipped by Tab.
 ### Scrolling, lists and wrapping
 
 `Text` and `Heading` wrap when `.wrap = true` is set and report the height
-they need for the width their container gives them. Wrap a vertical stack of
-content in `ScrollView` to scroll it with the wheel or to move it from code
-through the `Scroll` state:
+they need for the width their container gives them. `.maxWidth` caps how wide
+a wrapping label or a container grows, which suits chat bubbles: Fit to short
+text, wrapped at the cap for long text. Wrap a vertical stack of content in
+`ScrollView` to scroll it with the wheel or to move it from code through the
+`Scroll` state:
 
 ```cpp
 gui::Scroll scroll{.stick = true}; // follow new content while at the end

@@ -29,6 +29,8 @@ struct Options {
     bool wrap = false;
     // Disabled buttons are dimmed, ignore input and leave the Tab order.
     bool disabled = false;
+    // Caps the width a wrapping label or a container takes, in units. Zero is no cap.
+    float maxWidth = 0;
 };
 struct Update {
     std::vector<std::function<void()>> callbacks;

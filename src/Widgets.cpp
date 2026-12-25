@@ -540,7 +540,9 @@ bool label(std::string type, std::string text, Options o) {
         size.x = std::max(40.f, size.x + 28);
         size.y = std::max(38.f, size.y + 16);
     }
-    Layout box = Box({o.width, o.height, o.padding}, size, [=](Canvas c) {
+    Layout box = Box({.width = o.width, .height = o.height, .padding = o.padding,
+                      .maxWidth = o.maxWidth},
+                     size, [=](Canvas c) {
         ScopedPaint paint(current->cr, c);
         auto r = bounds(c, o.padding);
         l.panel(current->cr, r);

@@ -52,4 +52,16 @@ int main() {
     // Unconstrained, the natural width applies and the leaf reflows to it.
     auto natural = ctx.automatic().measure(reflowing);
     require(natural.x == 30 && natural.y == 90);
+    // maxWidth caps a Fill width and the wrapping leaf reflows to the capped width.
+    Layout cappedLeaf = Box({.width = Size::Fill(), .height = Size::Fit(), .maxWidth = 60}, {});
+    cappedLeaf.reflow = [](float width) { return width < 0 ? Vec2{200, 10} : Vec2{width, 30}; };
+    Layout cappedTree = Column({.width = Size::Fill(), .height = Size::Fit()}, {std::move(cappedLeaf)});
+    auto cap = ctx.automatic().measure(cappedTree, 300);
+    require(cap.x == 300 && cap.y == 30);
+    require(cappedTree.children[0].intrinsic.x == 60);
+    // A Fit leaf caps its natural width too, so short content still fits under the cap.
+    Layout fitLeaf = Box({.width = Size::Fit(), .height = Size::Fit(), .maxWidth = 60}, {});
+    fitLeaf.reflow = [](float width) { return width < 0 ? Vec2{200, 10} : Vec2{width, 30}; };
+    auto fitCap = ctx.automatic().measure(fitLeaf);
+    require(fitCap.x == 60 && fitCap.y == 30);
 }

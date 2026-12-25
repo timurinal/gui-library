@@ -30,8 +30,8 @@ float weight(const Layout& child, bool row) {
 // given, so containers get the height the wrapped content really needs.
 void measure(Layout& node, float available) {
     const auto& s = node.style;
-    for (float v :
-         {s.width.value, s.height.value, s.padding, s.gap, node.intrinsic.x, node.intrinsic.y})
+    for (float v : {s.width.value, s.height.value, s.padding, s.gap, s.maxWidth,
+                    node.intrinsic.x, node.intrinsic.y})
         if (!std::isfinite(v) || v < 0)
             throw std::invalid_argument("Invalid layout dimension");
     const bool row = node.axis == Layout::Axis::Horizontal;
@@ -39,10 +39,16 @@ void measure(Layout& node, float available) {
     auto full = [&](Size size, float content) {
         return size.mode == Size::Mode::Fixed ? size.value : content + 2 * padding;
     };
+    auto capped = [&](float value) {
+        return s.maxWidth > 0 ? std::min(value, s.maxWidth) : value;
+    };
     if (node.children.empty()) {
         Vec2 natural = node.reflow ? node.reflow(-1) : node.intrinsic;
-        float naturalWidth = full(s.width, natural.x);
-        float width = s.width.mode == Size::Mode::Fill && available >= 0 ? available : naturalWidth;
+        float naturalWidth = capped(full(s.width, natural.x));
+        float width = s.width.mode == Size::Mode::Fixed
+                          ? s.width.value
+                      : s.width.mode == Size::Mode::Fill && available >= 0 ? capped(available)
+                                                                           : naturalWidth;
         float contentHeight = node.reflow ? node.reflow(std::max(0.f, width - 2 * padding)).y
                                           : natural.y;
         node.intrinsic = {width, full(s.height, contentHeight)};
@@ -56,10 +62,10 @@ void measure(Layout& node, float available) {
         sum += row ? child.intrinsic.x : child.intrinsic.y;
         cross = std::max(cross, row ? child.intrinsic.y : child.intrinsic.x);
     }
-    float naturalWidth = (row ? sum : cross) + 2 * padding;
+    float naturalWidth = capped((row ? sum : cross) + 2 * padding);
     float width = s.width.mode == Size::Mode::Fixed
                       ? s.width.value
-                      : s.width.mode == Size::Mode::Fill && available >= 0 ? available
+                      : s.width.mode == Size::Mode::Fill && available >= 0 ? capped(available)
                                                                            : naturalWidth;
     float contentWidth = std::max(0.f, width - 2 * padding);
     float contentHeight = 0;

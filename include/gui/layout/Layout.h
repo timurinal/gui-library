@@ -20,6 +20,8 @@ struct Style {
     float padding{};
     float gap{};
     Color background{0, 0, 0, 0};
+    // Upper bound on the resolved width, for Fit and Fill widths. Zero is no cap.
+    float maxWidth{};
 };
 
 struct Layout {
