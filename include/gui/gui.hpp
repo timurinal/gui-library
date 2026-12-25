@@ -89,6 +89,8 @@ struct EditorOptions {
     bool submitOnEnter = false;
     // Tab indents instead of moving focus. Ctrl+Tab still leaves the editor.
     bool tabIndent = false;
+    // Hint shown while a multi-line editor is empty.
+    std::string placeholder;
 };
 // Both return true on the frame after Enter submits the field.
 bool TextEditor(std::string& text, EditorOptions options = {});
@@ -152,6 +154,13 @@ void Text(std::format_string<Args...> fmt, Args&&... args) {
     Text(std::format(fmt, std::forward<Args>(args)...));
 }
 bool Button(std::string label, Options options = {});
+// A clickable container: styled and focusable like Button, with any content.
+// Clicking, Return or Space activates it. Useful for cards and list rows.
+bool Clickable(std::string id, Options options, Content children);
+// Shows the current value with a chevron and opens a list of options in a popup.
+// Click or Return opens it; Up, Down, Return and Escape work in the popup.
+// Returns true on the frame after a new option is chosen.
+bool Select(std::string& value, const std::vector<std::string>& items, Options options = {});
 constexpr Size Fill() { return Size::Fill(); }
 constexpr Size Fixed(float value) { return Size::Fixed(value); }
 constexpr Size Fit() { return Size::Fit(); }

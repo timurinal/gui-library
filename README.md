@@ -106,6 +106,33 @@ worker = std::thread([&] {
 `Button` options accept `.disabled = true`: the button is dimmed, ignores the
 mouse and keyboard, and is skipped by Tab.
 
+### Clickable containers, selectors and placeholders
+
+`Clickable(id, options, children)` is a focusable, clickable container styled
+like a button that holds any content, such as a card or a list row. Clicking it,
+or pressing Return or Space while it has focus, returns true. It takes
+`.disabled`, `.className`, `.css` and the other layout options.
+
+```cpp
+if (gui::Clickable("assistant.cowork", {.padding = 12, .className = "card"}, [&] {
+        gui::Text("Cowork", {.width = gui::Fill()});
+        gui::Text("Autonomous task execution", {.className = "muted"});
+    }))
+    startCowork();
+```
+
+`Select(value, items, options)` is a dropdown. It draws the current value with
+a chevron; clicking it or pressing Return opens a popup list. Up and Down move
+through the list, Return or Space picks an option, and Escape or Tab closes it.
+It returns true on the frame after a new option is chosen.
+
+```cpp
+if (gui::Select(model, {"gpt-5.4", "gpt-5.4-mini", "local"}, {.id = "model"}))
+    status = "Model changed to " + model;
+```
+
+`TextEditor` accepts `EditorOptions::placeholder` for its hint text while empty.
+
 ### Scrolling, lists and wrapping
 
 `Text` and `Heading` wrap when `.wrap = true` is set and report the height

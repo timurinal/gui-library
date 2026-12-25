@@ -71,6 +71,17 @@ struct View {
     std::string justPressed, justReleased;
     // Scrollable regions from the last frame, in layout order (inner ones last).
     std::vector<std::pair<Rect, Scroll*>> scrolls;
+    // Open Select popup and the choice it made for the widget to pick up next frame.
+    struct Dropdown {
+        bool open = false;
+        std::string id;
+        Rect anchor;
+        std::vector<std::string> options;
+        int cursor = 0;
+    } dropdown;
+    std::map<std::string, Rect> anchors; // last painted rect per Select id
+    std::string chosenId;
+    int chosenIndex = -1;
     // Callbacks posted from any thread; run on the UI thread at the top of the loop.
     std::mutex postLock;
     std::vector<std::function<void()>> posted;
@@ -255,6 +266,7 @@ struct View {
             drag = pressed = hover = space = "";
             menuCursor.clear();
             menu = false;
+            dropdown.open = false;
         }
         if (e.type == SDL_EVENT_KEY_DOWN) {
             if (e.key.key == SDLK_ESCAPE) {
@@ -263,6 +275,7 @@ struct View {
                 space.clear();
                 menuCursor.clear();
                 menu = false;
+                dropdown.open = false;
                 return;
             }
             if (e.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI))
@@ -295,6 +308,26 @@ struct View {
                     return;
                 }
             }
+            if (dropdown.open) {
+                int n = int(dropdown.options.size());
+                if (e.key.key == SDLK_UP || e.key.key == SDLK_DOWN) {
+                    if (n)
+                        dropdown.cursor =
+                            (dropdown.cursor + (e.key.key == SDLK_DOWN ? 1 : -1) + n) % n;
+                    return;
+                }
+                if (enter || e.key.key == SDLK_SPACE) {
+                    if (n) {
+                        chosenId = dropdown.id;
+                        chosenIndex = dropdown.cursor;
+                    }
+                    dropdown.open = false;
+                    return;
+                }
+                if (e.key.key != SDLK_TAB)
+                    return;
+                dropdown.open = false; // Tab closes the list and moves focus on
+            }
             if (e.key.key == SDLK_TAB && (!editor || ctrl || !editors[focus].tabIndent)) {
                 traverse(shift);
                 return;
@@ -316,7 +349,7 @@ struct View {
                     space = focus;
             }
         }
-        if (e.type == SDL_EVENT_TEXT_INPUT && editor && !menu)
+        if (e.type == SDL_EVENT_TEXT_INPUT && editor && !menu && !dropdown.open)
             editors[focus].events.push_back({.insert = e.text.text});
         if (e.type == SDL_EVENT_MOUSE_WHEEL) {
             if (editors.contains(hover)) {
@@ -350,6 +383,12 @@ struct View {
                 if (menu && !hover.starts_with("menu.")) {
                     menu = false;
                     pressed.clear();
+                    return;
+                }
+                if (dropdown.open && !hover.starts_with("select.")) {
+                    dropdown.open = false;
+                    pressed.clear();
+                    dirty = true;
                     return;
                 }
                 down = {e.button.x * ratio.x, e.button.y * ratio.y};
@@ -662,6 +701,40 @@ void render(View& view, const std::string& sheet) {
             }
         }
     }
+    if (view.dropdown.open) {
+        auto& dd = view.dropdown;
+        int n = int(dd.options.size());
+        float step = 30, width = std::max(dd.anchor.width, 150.f);
+        float x = dd.anchor.x, y = dd.anchor.y + dd.anchor.height + 4;
+        float height = n * step + 8;
+        if (x + width > canvas.size.x - 8)
+            x = std::max(8.f, canvas.size.x - width - 8);
+        if (y + height > canvas.size.y - 8)
+            y = std::max(8.f, dd.anchor.y - height - 4);
+        Look bg;
+        bg.apply("background:#ffffffee;border-radius:12;border:1px solid #dfe2eb;box-shadow:0 7 20 "
+                 "#15234724;backdrop-filter:blur(5px)");
+        bg.panel(frame.cr, {x, y, width, height});
+        for (int i = 0; i < n; ++i) {
+            std::string itemId = "select." + dd.id + "." + std::to_string(i);
+            Rect r{x + 4, y + 4 + i * step, width - 8, step};
+            view.targets.push_back({itemId, r});
+            Look item;
+            item.font = 14;
+            if (view.hover == itemId || dd.cursor == i) {
+                item.apply("background:#e9edfa;border-radius:8");
+                item.panel(frame.cr, r);
+            }
+            item.label(frame.cr, dd.options[i], {x + 12, r.y, width - 24, step});
+            if (view.click == itemId) {
+                view.chosenId = dd.id;
+                view.chosenIndex = i;
+                dd.open = false;
+                view.dirty = true;
+                view.click.clear();
+            }
+        }
+    }
     if (!view.drop.empty()) {
         view.drag.clear();
         view.drop.clear();
@@ -715,6 +788,97 @@ void Center(Content f) {
 void Heading(std::string s, Options o) { label("Heading", s, o); }
 void Text(std::string s, Options o) { label("Text", s, o); }
 bool Button(std::string s, Options o) { return label("Button", s, o); }
+bool Clickable(std::string id, Options o, Content f) {
+    auto& frame = *current;
+    o.id = id;
+    Layout node = gui::Column(Style{.width = o.width, .height = o.height, .padding = o.padding,
+                                    .gap = o.gap, .maxWidth = o.maxWidth},
+                              {});
+    auto l = style("Button", o, id);
+    if (o.disabled) {
+        l.ink.a = Uint8(l.ink.a * 3 / 5);
+        l.bg.a = Uint8(l.bg.a / 2);
+        l.edge.a = Uint8(l.edge.a / 2);
+        l.shadow = {};
+        l.focus = false;
+    }
+    node.paint = [l, id, focusable = o.focusable, disabled = o.disabled](Canvas c) {
+        auto& v = current->view;
+        ScopedPaint paint(current->cr, c);
+        Rect r = bounds(c);
+        l.panel(current->cr, r);
+        if (!disabled)
+            v.targets.push_back({id, r, focusable, clipUnit(c)});
+    };
+    auto* parent = std::exchange(frame.parent, &node);
+    f();
+    frame.parent = parent;
+    parent->children.push_back(std::move(node));
+    if (!o.disabled && frame.view.click == id) {
+        frame.view.click.clear();
+        frame.view.dirty = true;
+        return true;
+    }
+    return false;
+}
+bool Select(std::string& value, const std::vector<std::string>& items, Options o) {
+    auto& frame = *current;
+    auto& v = frame.view;
+    std::string id = o.id.empty() ? "select" + std::to_string(frame.next++) : o.id;
+    o.id = id;
+    auto l = style("Button", o, id);
+    if (o.disabled) {
+        l.ink.a = Uint8(l.ink.a * 3 / 5);
+        l.bg.a = Uint8(l.bg.a / 2);
+        l.edge.a = Uint8(l.edge.a / 2);
+        l.shadow = {};
+        l.focus = false;
+    }
+    std::string text = value + "  ⌄";
+    auto size = l.label(frame.cr, text);
+    size.x = std::max(40.f, size.x + 28);
+    size.y = std::max(38.f, size.y + 16);
+    frame.parent->children.push_back(Box(
+        {.width = o.width, .height = o.height, .padding = o.padding}, size, [=, &v](Canvas c) {
+            ScopedPaint paint(current->cr, c);
+            Rect r = bounds(c, o.padding);
+            l.panel(current->cr, r);
+            auto content = bounds(c);
+            if (!l.center) {
+                content.x += 12;
+                content.width -= 24;
+            }
+            l.label(current->cr, text, content);
+            if (!o.disabled)
+                v.targets.push_back({id, r, o.focusable, clipUnit(c)});
+            v.anchors[id] = r;
+        }));
+    bool changed = false;
+    if (v.chosenId == id) {
+        v.chosenId.clear();
+        if (v.chosenIndex >= 0 && v.chosenIndex < int(items.size())) {
+            value = items[v.chosenIndex];
+            changed = true;
+        }
+        v.chosenIndex = -1;
+    }
+    if (!o.disabled && v.click == id) {
+        v.click.clear();
+        v.dirty = true;
+        if (v.dropdown.open && v.dropdown.id == id) {
+            v.dropdown.open = false;
+        } else {
+            v.dropdown.open = true;
+            v.dropdown.id = id;
+            v.dropdown.anchor = v.anchors[id];
+            v.dropdown.options = items;
+            auto it = std::ranges::find(items, value);
+            v.dropdown.cursor = it == items.end() ? 0 : int(it - items.begin());
+            v.menu = false;
+        }
+    }
+    return changed;
+}
 App::App() = default;
 App::~App() {
     while (!windows_.empty())
@@ -1090,7 +1254,8 @@ bool field(std::string& text, std::string hint, Options o, bool multi, EditorOpt
                                                 v.targets.push_back({id, r, true, clipUnit(c)});
                                                 if (!ed.events.empty())
                                                     v.dirty = true;
-                                                ed.paint(current->cr, r, l, text, hint,
+                                                ed.paint(current->cr, r, l, text,
+                                                         multi ? props.placeholder : hint,
                                                          v.focus == id, multi, props.wordWrap,
                                                          multi && props.lineNumbers);
                                             }));
