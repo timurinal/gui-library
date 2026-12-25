@@ -180,11 +180,15 @@ struct View {
             return target;
         auto [it, inserted] = anims.try_emplace(id);
         AnimState& st = it->second;
-        if (!inserted && st.seen + 1 < frame)
-            st.animName.clear(); // the widget was away; replay its entrance animations
+        // A widget that was not drawn last frame starts fresh: replay its
+        // entrance animations and do not animate from a stale hover/active look.
+        bool reappeared = !inserted && st.seen + 1 < frame;
+        if (reappeared)
+            st.animName.clear();
         st.seen = frame;
         bool changed = inserted;
-        if (inserted) {
+        if (inserted || reappeared) {
+            st.tracks.clear();
             st.current = target;
             st.target = target;
             st.transitions = target.transitions;
@@ -1179,6 +1183,16 @@ bool Select(std::string& value, const std::vector<std::string>& items, Options o
         l.shadows.clear();
         l.focus = false;
     }
+    bool changed = false;
+    if (v.chosenId == id) {
+        v.chosenId.clear();
+        if (v.chosenIndex >= 0 && v.chosenIndex < int(items.size())) {
+            value = items[v.chosenIndex];
+            changed = true;
+            v.dirty = true;
+        }
+        v.chosenIndex = -1;
+    }
     std::string text = value + "  ⌄";
     auto size = l.label(frame.cr, text);
     size.x = std::max(40.f, size.x + 28);
@@ -1199,15 +1213,6 @@ bool Select(std::string& value, const std::vector<std::string>& items, Options o
                                      o.cursor == Cursor::Auto ? Cursor::Pointer : o.cursor});
             v.anchors[id] = r;
         }));
-    bool changed = false;
-    if (v.chosenId == id) {
-        v.chosenId.clear();
-        if (v.chosenIndex >= 0 && v.chosenIndex < int(items.size())) {
-            value = items[v.chosenIndex];
-            changed = true;
-        }
-        v.chosenIndex = -1;
-    }
     if (!o.disabled && v.click == id) {
         v.click.clear();
         v.dirty = true;
@@ -1272,7 +1277,12 @@ bool Segmented(std::string id, int& selected, const std::vector<std::string>& it
                 x += widths[i] + gap;
             }
             int index = std::clamp(selected, 0, int(items.size()) - 1);
+            // Morph positions are stored relative to the control so moving the
+            // whole control (e.g. a sidebar section expanding above it) does not
+            // animate the indicator downwards; only changing the selected chip does.
             Rect target = rects[index];
+            target.x -= box.x;
+            target.y -= box.y;
             View::Morph& m = v.morphs["seg:" + id];
             m.seen = v.frame;
             if (!m.valid) {
@@ -1301,7 +1311,8 @@ bool Segmented(std::string id, int& selected, const std::vector<std::string>& it
                 m.duration = 0;
             }
             Look indicator = style("SegmentIndicator", {});
-            indicator.panel(cr, m.current);
+            indicator.panel(cr, {box.x + m.current.x, box.y + m.current.y, m.current.width,
+                                 m.current.height});
             for (int i = 0; i < int(items.size()); ++i) {
                 std::string chipId = id + "." + std::to_string(i);
                 bool active = i == selected;
