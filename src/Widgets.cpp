@@ -842,8 +842,9 @@ void render(View& view, const std::string& sheet, const Keyframes* keyframes) {
             rows += 1 + int(m.actions.size());
         float step = std::min(31.f, (canvas.size.y - 64) / std::max(1, rows));
         Look bg;
-        bg.apply("background:#fffffffa;border-radius:14;border:1px solid #dfe2eb;box-shadow:0 7 20 "
-                 "#15234724;backdrop-filter:blur(5px)");
+        bg.apply("background:#ffffffe6;border-radius:14;border:1px solid #ffffffcc;"
+                 "box-shadow:0 2px 6px #15234714, 0 12px 34px #1523472a;"
+                 "backdrop-filter:blur(18px) saturate(1.5)");
         bg.panel(frame.cr, {x, y, 222, rows * step + 16});
         y += 8;
         for (auto& m : view.menus) {
@@ -885,8 +886,9 @@ void render(View& view, const std::string& sheet, const Keyframes* keyframes) {
         if (y + height > canvas.size.y - 8)
             y = std::max(8.f, dd.anchor.y - height - 4);
         Look bg;
-        bg.apply("background:#ffffffee;border-radius:12;border:1px solid #dfe2eb;box-shadow:0 7 20 "
-                 "#15234724;backdrop-filter:blur(5px)");
+        bg.apply("background:#ffffffe6;border-radius:14;border:1px solid #ffffffcc;"
+                 "box-shadow:0 2px 6px #15234714, 0 12px 34px #1523472a;"
+                 "backdrop-filter:blur(18px) saturate(1.5)");
         bg.panel(frame.cr, {x, y, width, height});
         for (int i = 0; i < n; ++i) {
             std::string itemId = "select." + dd.id + "." + std::to_string(i);
