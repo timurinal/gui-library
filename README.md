@@ -1,0 +1,346 @@
+# GUI Library
+
+Build with CMake 4.4+, C++23 and SDL3. Linux builds require GTK 3 development
+files, pkg-config and glslc. CMake compiles and embeds the Vulkan shaders.
+For native Plasma controls install Qt 6 Widgets, KF6 CoreAddons, KF6
+ColorScheme, KDecoration3 6.8+ (including its private headers), and a
+decoration plugin such as Breeze. The bridge depends on private KDE APIs
+and may need rebuilding after KDE upgrades. Windows needs a Windows 10+
+SDK and glslc. The macOS backend uses AppKit and Metal shader source.
+
+```sh
+cmake -S . -B build -DGUI_GPU_TESTS=ON
+cmake --build build
+ctest --test-dir build --output-on-failure
+./build/tests/gui_library_tests
+```
+
+Omit the GPU test option on headless machines. Link against the
+`gui_library` target and include `<gui/Gui.h>`. Include `<SDL3/SDL_main.h>`
+in the translation unit defining main.
+
+## Start with the examples
+
+The `counter`, `slate` and `studio` CMake targets use the high-level API in
+`<gui/gui.hpp>`. Build with PangoCairo development files and pkg-config
+on all platforms. SDL GPU draws fills, gradients, rounded corners, borders
+and approximate Gaussian shadows. Backdrop blur uses horizontal and vertical
+shader passes. Pango and Cairo still draw text and icons. The compositor
+uploads the occupied regions of these layers and preserves draw order.
+The low-level rectangle renderer remains available through `<gui/Gui.h>`.
+
+```cpp
+gui::App app;
+auto window = app.createWindow("Counter");
+int count = 0;
+window.update += [&] {
+    gui::Center([&] {
+        gui::Column({.padding=24, .gap=12, .className="card"}, [&] {
+            gui::Text("Count: {}", count);
+            if (gui::Button("Add one", {.className="primary"})) ++count;
+        });
+    });
+};
+return app.run();
+```
+
+The app owns the windows. Keep callback captures alive until run returns.
+Use stable IDs for repeated buttons and for each editable document. Widget
+calls build a frame and editor strings must outlive that frame. Clicks use
+the last presented layout. The loop waits for input with a half-second
+refresh for desktop changes and file dialog results. Use
+`window.requestRedraw()` for another frame. The titleBar callback draws
+an application toolbar inside the client area below any native controls.
+
+Run `slate` with an optional UTF-8 file path. The menu opens with ☰.
+Use Ctrl or Command with N, O, S, B, Z and Y for new, open, save, sidebar,
+undo and redo. Click the gear to change wrapping, line numbers, font size
+or appearance. Tabs share the editor and keep separate undo histories.
+The editor is for small text files and stores up to 64 undo snapshots.
+
+Run `./build/slate --benchmark` to warm up for ten frames and time 100
+redraws of the Glass theme. Compare the same window dimensions, display
+scale, compositor and build type. The reported times include UI work and
+presentation, so they measure more than shader execution.
+
+### Docking and engine viewports
+
+Run `./build/studio`. Drag tabs to a pane edge to split it or to its center
+to group tabs. Drag dividers to resize. Drop outside the workspace or click
+↗ to detach. Close the utility window or use its Dock button to return.
+The compositor controls placement and decides whether to float the window.
+Edit and Focus switch presets. Click Slot to cycle through three layouts
+and Save or Load to use the selected slot in the SDL preferences directory.
+
+```cpp
+gui::DockSpace panels(app, window);
+panels.add("scene", "Scene", [&] {
+    gui::Viewport("camera", [&](const gui::Framebuffer& target) {
+        engine.render(target.device, target.texture, target.width, target.height);
+    }, {.continuous = true});
+});
+panels.add("inspector", "Inspector", [] { gui::Text("Camera"); });
+panels.dock("inspector", "scene", gui::DockSide::Right, .25f);
+window.update += [&] { panels.show(); };
+```
+
+Register the same stable panel IDs before calling `panels.load("edit.dock")`.
+Use `panels.save("edit.dock")` to store splits, selected tabs and detached
+windows. Wayland manages window positions. Keep callbacks alive through the
+frame because viewports render after layout.
+
+The viewport provides a window-owned RGBA8 color target in physical pixels.
+Submit SDL GPU commands on the supplied device before returning. Recheck
+dimensions and device each time, especially after detaching. To display an
+existing sampleable SDL GPU texture, use `gui::Image(texture)` and keep it
+alive on the current window's device through frame submission.
+
+### OpenGL and BGFX viewports
+
+The default window uses SDL GPU. To render directly into a GUI texture from
+an existing OpenGL engine, build with libepoxy development files and select
+an OpenGL surface for that window. The library exposes `GUI_OPENGL` when
+available. Each surface needs its own window. The application creates, binds,
+presents and destroys the context. The GUI only issues drawing commands.
+
+```cpp
+gui::App app;
+// Declare the context owner before the surface, so it outlives GL resources.
+std::optional<Engine> engine;
+gui::OpenGLSurface surface;
+auto window = app.createWindow("Editor", {.openGL = &surface});
+engine.emplace(window.nativeHandle()); // application code, desktop GL 3.3+
+window.update += [&] {
+    engine->makeCurrent();
+    gui::Viewport("scene", [&](const gui::Framebuffer& target) {
+        if (target.glTexture) {
+            glBindFramebuffer(GL_FRAMEBUFFER, engine->fbo);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                   GL_TEXTURE_2D, target.glTexture, 0);
+            glViewport(0, 0, target.width, target.height);
+            engine->draw();
+        } else {
+            engine->drawOffscreen(target.width, target.height);
+            target.upload([&](std::span<std::byte> pixels) {
+                glReadPixels(0, 0, target.width, target.height,
+                             GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+            });
+        }
+    }, {.flipY = true, .continuous = true});
+};
+window.afterDraw += [&] { engine->present(); };
+return app.run();
+```
+
+Keep the same context current through compositing and surface destruction.
+The OpenGL compositor draws into the default framebuffer. On this path
+`target.device`, `target.texture` and `gui::CurrentDevice()` are null. The
+GUI owns the RGBA8 texture. Never delete it, redefine its storage or assume
+its name and dimensions survive a resize, a hidden panel or a window move.
+Update any depth attachments to match. Finish submitting work before the
+callback returns. Separate command streams need application synchronization.
+
+Studio uses this path for its main window. Detached windows use SDL GPU and
+automatically select the readback branch. For other producers, including
+BGFX backends without GL texture sharing, pass a completed RGBA8 readback
+to `target.upload(bytes, rowPitch)`. The stride is in bytes. This path works
+with either compositor. Native GL and BGFX handles cannot be passed to
+`gui::Image`.
+
+Studio's optional `--bgfx` pass uses BGFX's OpenGL backend to draw an animated
+three-colour meter directly into the cube texture. See `examples/Scene.h` for
+the external argument to `bgfx::createTexture2D`, framebuffer setup and
+single-threaded submission. The GUI library has no BGFX dependency.
+Provide a bgfx CMake package with API 178 or newer via `CMAKE_PREFIX_PATH`,
+or install it locally for this build. The following revision was tested.
+
+```sh
+git clone https://github.com/bkaradzic/bgfx.cmake.git build/bgfx-src
+git -C build/bgfx-src checkout bde764cb5c705241fb9cb1bab22cc9e7327e61cb
+cmake -S build/bgfx-src -B build/bgfx-build -DCMAKE_BUILD_TYPE=Release \
+    -DBGFX_BUILD_TOOLS=OFF -DBGFX_BUILD_EXAMPLES=OFF
+cmake --build build/bgfx-build
+cmake --install build/bgfx-build --prefix "$PWD/build/studio-deps"
+cmake -S . -B build
+cmake --build build --target studio
+```
+
+Run the same rotating scene with each option. Add `--bgfx` to each command
+for the meter. The benchmark discards the first 11 draws and reports 100
+frame intervals including presentation. Compare matching viewport sizes.
+
+```sh
+./build/studio --benchmark                 # Direct GL texture
+./build/studio --benchmark --gl-readback   # CPU transfer, same GL compositor
+./build/studio --benchmark --readback      # Original CPU transfer to SDL GPU
+```
+
+Without libepoxy, or with `-DGUI_OPENGL=OFF`, Studio uses its SDL GPU clear
+pass. The GL comparisons require a GL-enabled build. Explicit screenshots
+still read the composited frame back to the CPU.
+
+### Document tabs
+
+Use the `Tab` overload for interactive tabs. Give each document a stable
+ID independent of its position, filename and modified state.
+
+```cpp
+std::vector<gui::Tab> tabs;
+for (auto& doc : documents)
+    tabs.push_back({doc.id, doc.name, doc.changed()});
+auto event = gui::TabBar(active, tabs, {.closable=true, .reorderable=true});
+switch (event.kind) {
+case gui::TabEvent::Select: select(event.index); break;
+case gui::TabEvent::Close: requestClose(event.index); break;
+case gui::TabEvent::Move: moveTab(event.index, event.destination); break;
+default: break;
+}
+```
+
+The application owns the documents and decides whether to allow a close.
+Move uses the final index in the reordered list. Drag onto another tab to
+reorder. Click the × or middle-click a tab to close it. A modified tab
+shows a dot that changes to × on hover. Slate also supports Ctrl/Command+W
+and asks before discarding changes. See `examples/slate.cpp` for the handlers.
+
+Window options are logical units. Automatic widgets follow SDL display
+scale and use both drawable dimensions for pointer mapping. The manual
+canvas still defaults to physical pixels.
+
+### Styling
+
+The light defaults work without configuration. Try
+`app.setTheme(gui::Theme::Dark)`, `Glass`, `Soft` or `Brutalist`.
+To extend a preset, append rules to its stylesheet.
+
+```cpp
+app.setStyleSheet(std::string(gui::StyleSheet(gui::Theme::Light)) + R"(
+    .frost { background:#ffffffaa; border:1px solid #fff;
+             border-radius:16px; backdrop-filter:blur(10px);
+             box-shadow:0 8px 18px #10204020 }
+    #save:hover { background:#4550cb; color:#fff }
+)");
+window.update += [&] {
+    gui::Column({.padding=18, .className="frost"}, [&] {
+        gui::Heading("Notes", {.css="font-size:22px;color:#434967"});
+        if (gui::Button("Save", {.className="primary", .id="save"})) {
+            // Save the document here.
+        }
+    });
+};
+```
+
+The CSS subset supports widget types, a single class, IDs and button
+`:hover` and `:active` states. Rules apply in type, class, ID, inline
+and interaction order. Use hex RGB or RGBA, transparent, two-color
+linear-gradient, solid borders, corner radius, one outer box-shadow,
+backdrop-filter blur, font-family, numeric font-weight, font-size and
+text-align (left or center). Blur samples previously painted content
+inside the app. Sizes, padding and gaps are typed C++ layout options.
+
+## Drawing
+
+```cpp
+gui::Application app;
+gui::Window window("Example", 960, 600);
+app.run(window, [](gui::Context& frame) {
+    auto ui = frame.automatic();
+    ui.fillRect({16, 16, ui.size.x - 32, 80}, {64, 112, 240});
+
+    auto pixels = frame.manual();
+    pixels.fillRect({0, 0, pixels.size.x, 1}, {255, 255, 255});
+
+    auto zoom = frame.manual(2.f, {100, 100});
+    zoom.fillRect({0, 0, 20, 20}, {255, 120, 60});
+});
+```
+
+Each canvas uses the same ordered draw list. Automatic mode follows SDL's
+window display scale. Manual mode defaults to physical pixels and accepts
+a scale in pixels per unit and an origin in pixels. Size is the full
+drawable extent in canvas units. Mouse coordinates use the same transform
+as drawing. Read `ui.input.mouse`, `pressed`, `down` and `released` for
+the primary button. Recreate canvas views each frame.
+
+For a custom loop, initialize SDL video, create a Window, SDLGpuRenderer
+and Context in that order. Use the window methods to include decorations
+and handle close requests in a custom loop.
+
+```cpp
+for (;;) {
+    SDL_PumpEvents();
+    window.beginFrame(context);
+    SDL_Event event;
+    while (SDL_PollEvent(&event)) {
+        if (!window.processEvent(context, event)) return;
+    }
+    draw(context);
+    window.endFrame(context);
+    renderer.render(context.drawList(), background);
+}
+```
+
+## Layout
+
+Pass a tree to any canvas each frame. The same tree works in physical
+pixels, logical units or a custom coordinate system.
+
+```cpp
+using namespace gui;
+frame.automatic().layout(Column({.padding=16, .gap=12}, {
+    Row({.height=Size::Fit(), .gap=8}, {
+        Box({.width=Size::Fixed(32), .height=Size::Fixed(32), .background={80,120,245}}),
+        Box({.background={50,60,80}})
+    }),
+    Box({.background={30,35,40}}, {}, [](Canvas inner) {
+        inner.fillRect({0,0,inner.size.x,2}, {45,180,140});
+    })
+}));
+```
+
+- Row places children left to right. Column places them top to bottom.
+- Fill is the default on each axis. Siblings share remaining main-axis space
+  equally and stretch across the other axis.
+- Fit measures children plus padding and gaps. A Box takes an optional intrinsic
+  content size as its second argument. Fill children contribute their natural
+  size during measurement. Paint callbacks run once after arrangement.
+- Fixed includes padding. When space runs out, Fill shrinks to zero.
+  Fixed and Fit can overflow. Layout does not clip.
+- Each callback receives the padded content area with local mouse coordinates.
+
+## Decorations
+
+Run `gui_library_tests --csd` or `gui_library_tests --ssd`. The default
+uses SDL's standard decorated window. The compositor decides whether
+server decorations are available.
+
+```cpp
+window.enable(gui::WindowFlags::ClientSideDecorations);
+// Switch back later
+window.enable(gui::WindowFlags::ServerSideDecorations);
+```
+
+Application::run handles input, reserves the title bar in both coordinate
+modes and draws decorations after the UI. The custom loop above uses the
+same code. No application button callbacks are required.
+
+| Desktop | Client decorations |
+| --- | --- |
+| Windows | DWM caption controls and native non-client hit testing |
+| macOS | AppKit traffic lights over a full-size content view |
+| GNOME and other GTK desktops | GTK 3 header bar with toolkit layout and theme |
+| Plasma | KDecoration3 plugin and button groups from kwinrc, with GTK fallback |
+| Hyprland | Borderless, no title bar or reserved space. Use compositor shortcuts to move or close. |
+
+Linux selects the backend from XDG_CURRENT_DESKTOP. The library handles
+standard close, minimize, maximize/restore and window menu requests, and
+delegates dragging and resizing to SDL. Title-bar double clicks toggle
+maximization when SDL delivers them. Some compositors consume these clicks
+when starting a drag. Window menus depend on compositor support.
+
+Plasma uses the plugin's button geometry for hit testing. It supports
+menu, minimize, maximize, close, spacers and keep-above. Compositor-only
+actions such as virtual desktop pinning are unavailable. Plugins with
+custom controls outside the KDecoration3 button hierarchy may differ.
+The GTK fallback reads standard Plasma button positions. GTK 3 styling
+can differ from GTK 4 and libadwaita.

@@ -1,0 +1,6 @@
+file(WRITE "sample.md" "# Initial\n")
+execute_process(COMMAND "${SLATE}" sample.md RESULT_VARIABLE result TIMEOUT 30)
+file(READ sample.md saved)
+if(NOT result EQUAL 0 OR NOT saved STREQUAL "Edited — café")
+    message(FATAL_ERROR "Slate test failed with ${result} and saved '${saved}'")
+endif()

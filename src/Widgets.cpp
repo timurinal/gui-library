@@ -1,0 +1,840 @@
+#include "rendering/Viewport.h"
+#ifdef GUI_OPENGL
+#include "rendering/OpenGL.h"
+#endif
+#include "DockInput.h"
+#include <cmath>
+#include "Editor.h"
+#include "rendering/Effects.h"
+#include <map>
+#include <set>
+#include <algorithm>
+#include <stdexcept>
+#include <utility>
+
+namespace gui {
+struct Target {
+    std::string id;
+    Rect bounds;
+};
+struct View {
+    Window window;
+    std::optional<SDLGpuRenderer> gpu;
+#ifdef GUI_OPENGL
+    OpenGLSurface* gl{};
+    auto& compositor() {
+        if (!gl->state)
+            gl->state = std::make_unique<OpenGLSurface::State>();
+        return *gl->state;
+    }
+#endif
+    std::map<std::string, ViewportBuffer> viewports;
+    std::set<std::string> activeViewports;
+    Context context;
+    Update update, afterDraw, titleBar;
+    std::vector<Menu> menus;
+    std::map<std::string, Editor> editors;
+    std::map<std::string, std::pair<int, int>> tabs;
+    std::function<bool()> allow;
+    std::string focus;
+    bool menu = false;
+    Rect popup{};
+    void setFocus(std::string id) {
+        focus = std::move(id);
+        if (focus.empty())
+            SDL_StopTextInput(window.nativeHandle());
+        else
+            SDL_StartTextInput(window.nativeHandle());
+        dirty = true;
+    }
+    bool dirty = true, closed = false;
+    std::vector<Target> targets;
+    std::string hover, pressed, click;
+    std::string drag, drop, middle;
+    Uint64 scrollAt{};
+    // SDL rounds each drawable axis independently at fractional scales.
+    Vec2 pointer{};
+    std::optional<Rect> preview;
+    std::string justPressed, justReleased;
+    SDL_Window* owner{};
+    Vec2 down{}, ratio{1, 1};
+    int minWidth{}, minHeight{};
+    float contentScale{};
+    void updateSizeLimits() {
+        auto* handle = window.nativeHandle();
+        float density = SDL_GetWindowPixelDensity(handle);
+        if (density <= 0)
+            return;
+        float factor = SDL_GetWindowDisplayScale(handle) / density;
+        if (factor > 0 && factor != contentScale) {
+            SDL_SetWindowMinimumSize(handle, std::lround(minWidth * factor),
+                                     std::lround(minHeight * factor));
+            contentScale = factor;
+        }
+    }
+    std::set<std::string> draggable;
+    std::shared_ptr<cairo_surface_t> surface;
+    void metrics() {
+        int w, h, pw, ph;
+        auto* handle = window.nativeHandle();
+        if (SDL_GetWindowSize(handle, &w, &h) && SDL_GetWindowSizeInPixels(handle, &pw, &ph) &&
+            w > 0 && h > 0) {
+            float scale = SDL_GetWindowDisplayScale(handle);
+            if (scale > 0)
+                ratio = {pw / (w * scale), ph / (h * scale)};
+        }
+    }
+    View(const char* title, WindowOptions o)
+        : window(title, o.width, o.height,
+                 SDL_WINDOW_HIGH_PIXEL_DENSITY | (o.openGL ? SDL_WINDOW_OPENGL : 0) |
+                     (o.resizable ? SDL_WINDOW_RESIZABLE : 0) |
+                     (o.decorations == DecorationMode::Borderless ? SDL_WINDOW_BORDERLESS : 0),
+                 o.utilityParent) {
+        if (o.openGL) {
+#ifdef GUI_OPENGL
+            gl = o.openGL;
+#else
+            throw std::runtime_error("OpenGL compositor unavailable");
+#endif
+        } else
+            gpu.emplace(window);
+        owner = o.utilityParent;
+        minWidth = o.minWidth;
+        minHeight = o.minHeight;
+        updateSizeLimits();
+        if (contentScale > 0 && std::abs(contentScale - 1) > .01f)
+            SDL_SetWindowSize(window.nativeHandle(), std::lround(o.width * contentScale),
+                              std::lround(o.height * contentScale));
+        if (o.decorations == DecorationMode::ClientSideDecorations)
+            window.enable(WindowFlags::ClientSideDecorations);
+    }
+    std::string hit(float x, float y) {
+        x *= ratio.x;
+        y *= ratio.y;
+        for (auto it = targets.rbegin(); it != targets.rend(); ++it) {
+            auto r = it->bounds;
+            if (x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height)
+                return it->id;
+        }
+        return {};
+    }
+    void event(const SDL_Event& e) {
+        if (!window.processEvent(context, e)) {
+            closed = !allow || allow();
+            return;
+        }
+        if (e.type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED)
+            updateSizeLimits();
+        if (e.type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED ||
+            e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED || e.type == SDL_EVENT_WINDOW_RESIZED ||
+            e.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED)
+            metrics();
+        if (e.type == SDL_EVENT_MOUSE_MOTION) {
+            auto next = hit(e.motion.x, e.motion.y);
+            Vec2 point{e.motion.x * ratio.x, e.motion.y * ratio.y};
+            pointer = point;
+            if (editors.contains(pressed)) {
+                auto& queue = editors[pressed].events;
+                if (!queue.empty() && queue.back().extend)
+                    queue.pop_back();
+                queue.push_back({.point = point, .extend = true});
+                dirty = true;
+            }
+            if (drag.empty() && draggable.contains(pressed) &&
+                std::hypot(point.x - down.x, point.y - down.y) > 5) {
+                drag = pressed;
+                scrollAt = 0;
+                dirty = true;
+            }
+            dirty |= !drag.empty() || viewports.contains(next) || hover != next ||
+                     (e.motion.y * ratio.y < context.manual().origin.y / context.automatic().scale);
+            hover = std::move(next);
+            return;
+        }
+        if (e.type == SDL_EVENT_KEY_UP)
+            return;
+        if (e.type == SDL_EVENT_KEY_DOWN && e.key.key >= 32 && e.key.key <= 126 &&
+            !(e.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI)))
+            return;
+        dirty = true;
+        if (e.type == SDL_EVENT_WINDOW_MOUSE_LEAVE)
+            hover.clear();
+        if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+            drag = pressed = hover = "";
+            menu = false;
+        }
+        if (e.type == SDL_EVENT_KEY_DOWN) {
+            if (e.key.key == SDLK_ESCAPE) {
+                drag.clear();
+                pressed.clear();
+                menu = false;
+                return;
+            }
+            if (e.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI))
+                for (auto& m : menus)
+                    for (auto& a : m.actions)
+                        if (a.shortcut && a.shortcut == e.key.key &&
+                            !(e.key.mod & SDL_KMOD_SHIFT)) {
+                            menu = false;
+                            a.invoke();
+                            return;
+                        }
+            if (!focus.empty())
+                editors[focus].events.push_back({e.key.key, e.key.mod});
+        }
+        if (e.type == SDL_EVENT_TEXT_INPUT && !focus.empty() && !menu)
+            editors[focus].events.push_back({.insert = e.text.text});
+        if (e.type == SDL_EVENT_MOUSE_WHEEL && editors.contains(hover))
+            editors[hover].scroll -= e.wheel.y * 42;
+        if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_MIDDLE)
+            middle = hit(e.button.x, e.button.y);
+        if ((e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP) &&
+            e.button.button == SDL_BUTTON_LEFT) {
+            pointer = {e.button.x * ratio.x, e.button.y * ratio.y};
+            hover = hit(e.button.x, e.button.y);
+            if (e.type == SDL_EVENT_MOUSE_BUTTON_UP)
+                justReleased = pressed;
+            if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+                if (menu && !hover.starts_with("menu.")) {
+                    menu = false;
+                    pressed.clear();
+                    return;
+                }
+                down = {e.button.x * ratio.x, e.button.y * ratio.y};
+                justPressed = pressed = hover;
+                if (editors.contains(hover)) {
+                    setFocus(hover);
+                    editors[focus].events.push_back({.point = down});
+                }
+            } else if (!drag.empty()) {
+                drop = hover.empty() ? "#outside" : hover;
+                pressed.clear();
+            } else if (std::exchange(pressed, {}) == hover)
+                click = hover;
+        }
+    }
+};
+namespace {
+struct Frame {
+    View& view;
+    cairo_t* cr;
+    std::string sheet;
+    Layout root = gui::Column(Style{}, {});
+    Layout* parent = &root;
+    int next = 0;
+};
+thread_local Frame* current = nullptr;
+Look style(std::string type, const Options& o, const std::string& id = {}) {
+    auto& v = current->view;
+    Look l;
+    if (type == "SearchBox")
+        l.apply("background:#ffffff;border:1px solid #dee1eb;border-radius:10");
+    if (type == "TextEditor")
+        l.apply("background:#ffffff;font-family:Monospace;font-size:16");
+    if (type == "Heading")
+        l.apply("font-size:24;font-weight:700");
+    if (type == "Button")
+        l.apply("background:#eceef4;border-radius:10;text-align:center;font-weight:500");
+    if (type == "Window")
+        l.apply("background:#f7f8fb");
+    const auto& sheet = current->sheet;
+    bool stateStyle = false;
+    std::string rules[3], states[3];
+    for (size_t i = 0; i < sheet.size();) {
+        auto start = sheet.find_first_not_of(" \n\t\r", i);
+        if (start == sheet.npos)
+            break;
+        auto a = sheet.find('{', start), b = sheet.find('}', a);
+        if (b == sheet.npos)
+            throw std::invalid_argument("Invalid stylesheet");
+        auto selector = sheet.substr(start, sheet.find_last_not_of(" \n\t\r", a - 1) - start + 1);
+        auto colon = selector.find(':');
+        auto base = selector.substr(0, colon);
+        int priority = base == type                ? 0
+                       : base == "." + o.className ? 1
+                       : base == "#" + o.id        ? 2
+                                                   : -1;
+        if (priority >= 0) {
+            auto rule = sheet.substr(a + 1, b - a - 1) + ";";
+            if (colon == selector.npos)
+                rules[priority] += rule;
+            else if (!id.empty() && ((selector.substr(colon) == ":hover" && v.hover == id) ||
+                                     (selector.substr(colon) == ":active" && v.pressed == id)))
+                states[priority] += rule;
+        }
+        i = b + 1;
+    }
+    l.apply(rules[0]);
+    if (o.className == "tab" || o.className == "selected")
+        l.apply("background:#e1e5f3;color:#354398");
+    if (o.className == "primary")
+        l.apply("background:#535dda;color:#fff");
+    if (o.className == "card")
+        l.apply("background:#fff;border:1px solid #e3e6ef;border-radius:22;box-shadow:0 8 22 "
+                "#28345912");
+    l.apply(rules[1]);
+    l.apply(rules[2]);
+    l.apply(o.css);
+    for (auto& state : states)
+        if (!state.empty()) {
+            stateStyle = true;
+            l.apply(state);
+        }
+    if (!stateStyle && !id.empty() && v.hover == id) {
+        auto tint = [&](Uint8 c) { return Uint8(c * (v.pressed == id ? 0.82 : 0.94)); };
+        if (!l.bg.a)
+            l.bg = l.ink.r > 180 ? Color{63, 68, 88} : Color{226, 230, 241};
+        else
+            l.bg = {tint(l.bg.r), tint(l.bg.g), tint(l.bg.b), l.bg.a};
+    }
+    return l;
+}
+Rect bounds(Canvas c, float pad = 0) {
+    return {c.origin.x / c.scale - pad, c.origin.y / c.scale - pad, c.size.x + pad * 2,
+            c.size.y + pad * 2};
+}
+void group(bool row, Options o, Content f) {
+    auto& frame = *current;
+    Style s{o.width, o.height, o.padding, o.gap};
+    Layout node = row ? gui::Row(s, {}) : gui::Column(s, {});
+    auto l = style(row ? "Row" : "Column", o);
+    node.paint = [l, p = o.padding](Canvas c) { l.panel(current->cr, bounds(c, p)); };
+    auto* parent = std::exchange(frame.parent, &node);
+    f();
+    frame.parent = parent;
+    parent->children.push_back(std::move(node));
+}
+bool label(std::string type, std::string text, Options o) {
+    auto& frame = *current;
+    bool button = type == "Button";
+    std::string id =
+        button ? (o.id.empty() ? text + "##" + std::to_string(frame.next++) : o.id) : "";
+    auto l = style(type, o, id);
+    auto size = l.label(frame.cr, text);
+    if (button) {
+        size.x = std::max(40.f, size.x + 28);
+        size.y = std::max(38.f, size.y + 16);
+    }
+    frame.parent->children.push_back(Box({o.width, o.height, o.padding}, size, [=](Canvas c) {
+        auto r = bounds(c, o.padding);
+        l.panel(current->cr, r);
+        auto content = bounds(c);
+        if (button && !l.center) {
+            content.x += 12;
+            content.width -= 24;
+        }
+        l.label(current->cr, text, content);
+        if (button)
+            current->view.targets.push_back({id, r});
+    }));
+    if (button && frame.view.click == id) {
+        frame.view.click.clear();
+        frame.view.dirty = true;
+        return true;
+    }
+    return false;
+}
+void render(View& view, const std::string& sheet) {
+    view.dirty = false;
+    view.window.beginFrame(view.context);
+    auto canvas = view.context.automatic();
+    int w = std::lround(canvas.size.x * canvas.scale),
+        h = std::lround(canvas.size.y * canvas.scale + canvas.origin.y);
+    if (w <= 0 || h <= 0)
+        return;
+    view.metrics();
+    auto& surface = view.surface;
+    if (!surface || cairo_image_surface_get_width(surface.get()) != w ||
+        cairo_image_surface_get_height(surface.get()) != h)
+        surface.reset(cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h), cairo_surface_destroy);
+    std::unique_ptr<cairo_t, decltype(&cairo_destroy)> cr(cairo_create(surface.get()),
+                                                          cairo_destroy);
+    if (cairo_status(cr.get()) != CAIRO_STATUS_SUCCESS)
+        throw std::runtime_error("Cannot allocate UI surface");
+    Effects effects;
+    effects.attach(cr.get());
+    Frame frame{view, cr.get(), sheet};
+    current = &frame;
+    struct Reset {
+        ~Reset() { current = nullptr; }
+    } reset;
+    cairo_set_operator(frame.cr, CAIRO_OPERATOR_CLEAR);
+    cairo_paint(frame.cr);
+    cairo_set_operator(frame.cr, CAIRO_OPERATOR_OVER);
+    if (canvas.scale != std::floor(canvas.scale)) {
+        auto* options = cairo_font_options_create();
+        cairo_font_options_set_hint_metrics(options, CAIRO_HINT_METRICS_OFF);
+        cairo_set_font_options(frame.cr, options);
+        cairo_font_options_destroy(options);
+    }
+    cairo_scale(frame.cr, canvas.scale, canvas.scale);
+    style("Window", {}).panel(frame.cr, {0, 0, w / canvas.scale, h / canvas.scale});
+    view.targets.clear();
+    view.activeViewports.clear();
+    view.draggable.clear();
+    for (auto& callback : view.titleBar.callbacks)
+        callback();
+    for (auto& callback : view.update.callbacks)
+        callback();
+    canvas.layout(std::move(frame.root));
+    if (view.preview) {
+        auto r = *view.preview;
+        cairo_rectangle(frame.cr, r.x, r.y, r.width, r.height);
+        source(frame.cr, {85, 120, 242, 78});
+        cairo_fill_preserve(frame.cr);
+        source(frame.cr, {73, 97, 213});
+        cairo_set_line_width(frame.cr, 2);
+        cairo_stroke(frame.cr);
+        view.preview.reset();
+    }
+    if (view.menu) {
+        float x = view.popup.x, y = view.popup.y;
+        int rows = 0;
+        for (auto& m : view.menus)
+            rows += 1 + int(m.actions.size());
+        float step = std::min(31.f, (canvas.size.y - 64) / std::max(1, rows));
+        Look bg;
+        bg.apply("background:#fffffffa;border-radius:14;border:1px solid #dfe2eb;box-shadow:0 7 20 "
+                 "#15234724;backdrop-filter:blur(5px)");
+        bg.panel(frame.cr, {x, y, 222, rows * step + 16});
+        y += 8;
+        for (auto& m : view.menus) {
+            Look section;
+            section.apply("font-size:12;font-weight:700;color:#78829a");
+            section.label(frame.cr, m.name, {x + 16, y, 180, step});
+            y += step;
+            for (auto& action : m.actions) {
+                std::string id = "menu." + m.name + "." + action.label;
+                Rect r{x + 6, y, 210, step};
+                view.targets.push_back({id, r});
+                Look item;
+                item.font = 14;
+                if (view.hover == id) {
+                    item.apply("background:#e9edfa;border-radius:7");
+                    item.panel(frame.cr, r);
+                }
+                item.label(frame.cr, action.label, {x + 16, y, 148, step});
+                if (action.shortcut)
+                    section.label(frame.cr, std::string("Ctrl+") + SDL_GetKeyName(action.shortcut),
+                                  {x + 156, y, 64, step});
+                if (view.click == id) {
+                    view.menu = false;
+                    view.dirty = true;
+                    action.invoke();
+                }
+                y += step;
+            }
+        }
+    }
+    if (!view.drop.empty()) {
+        view.drag.clear();
+        view.drop.clear();
+        view.dirty = true;
+    }
+    view.justPressed.clear();
+    view.justReleased.clear();
+    view.middle.clear();
+    view.click.clear();
+    view.window.endFrame(view.context);
+    cairo_identity_matrix(frame.cr);
+    for (auto [r, color] : view.context.drawList().commands()) {
+        source(frame.cr, color);
+        cairo_rectangle(frame.cr, r.x, r.y, r.width, r.height);
+        cairo_fill(frame.cr);
+    }
+    cairo_surface_flush(surface.get());
+#ifdef GUI_OPENGL
+    if (view.gl)
+        view.compositor().present(effects, surface.get());
+    else
+#endif
+        view.gpu->compositor().present(view.window.nativeHandle(), effects, surface.get());
+    std::erase_if(view.viewports,
+                  [&](auto& item) { return !view.activeViewports.contains(item.first); });
+    for (auto& callback : view.afterDraw.callbacks)
+        callback();
+}
+} // namespace
+void Row(Options o, Content f) { group(true, o, f); }
+void Column(Options o, Content f) { group(false, o, f); }
+void Spacer() { current->parent->children.push_back(Box({})); }
+void Center(Content f) {
+    Column({.width = Fill(), .height = Fill()}, [&] {
+        Spacer();
+        Row({.width = Fill()}, [&] {
+            Spacer();
+            f();
+            Spacer();
+        });
+        Spacer();
+    });
+}
+void Heading(std::string s, Options o) { label("Heading", s, o); }
+void Text(std::string s, Options o) { label("Text", s, o); }
+bool Button(std::string s, Options o) { return label("Button", s, o); }
+App::App() = default;
+App::~App() {
+    while (!windows_.empty())
+        windows_.pop_back();
+}
+AppWindow App::createWindow(const char* title, WindowOptions o) {
+    auto& v = *windows_.emplace_back(std::make_unique<View>(title, o));
+    return {v.update, v.afterDraw, v.titleBar, v};
+}
+void App::setStyleSheet(std::string css) {
+    sheet_ = std::move(css);
+    for (auto& v : windows_)
+        v->dirty = true;
+}
+void AppWindow::hide() {
+    view.closed = true;
+    SDL_HideWindow(nativeHandle());
+}
+void AppWindow::show() {
+    view.closed = false;
+    SDL_ShowWindow(nativeHandle());
+    requestRedraw();
+}
+void AppWindow::close() { view.closed = !view.allow || view.allow(); }
+void AppWindow::setMenu(std::vector<Menu> m) { view.menus = std::move(m); }
+void AppWindow::focus(std::string id) { view.setFocus(std::move(id)); }
+void AppWindow::edit(SDL_Keycode key) {
+    if (!view.focus.empty())
+        view.editors[view.focus].events.push_back({key, SDL_KMOD_CTRL});
+    view.dirty = true;
+}
+void AppWindow::onClose(std::function<bool()> allow) { view.allow = std::move(allow); }
+Vec2 WindowSize() { return current->view.context.automatic().size; }
+void AppWindow::forgetEditor(std::string_view id) {
+    if (view.focus == id)
+        view.setFocus({});
+    view.editors.erase(std::string(id));
+}
+TabEvent TabBar(int active, const std::vector<Tab>& items, Tabs o) {
+    if (o.visible < 1 || o.width < 48)
+        throw std::invalid_argument("Invalid tab dimensions");
+    auto& v = current->view;
+    auto& [first, last] = v.tabs[o.id];
+    const int count = int(items.size());
+    if (active != last && active >= 0 && (active < first || active >= first + o.visible))
+        first = std::max(0, active - o.visible + 1);
+    last = active;
+    first = std::clamp(first, 0, std::max(0, count - o.visible));
+    TabEvent result;
+    auto idOf = [&](int i) { return o.id + "." + items[i].id; };
+    auto over = [](const std::string& h, const std::string& id) {
+        return h == id || h == id + ".close";
+    };
+    int from = -1;
+    for (int i = 0; i < count; ++i)
+        if (v.drag == idOf(i))
+            from = i;
+    if (from >= 0 && v.drop.empty()) {
+        int direction = v.hover == o.id + ".back" ? -1 : v.hover == o.id + ".next" ? 1 : 0;
+        if (!direction)
+            v.scrollAt = 0;
+        else if (!v.scrollAt)
+            v.scrollAt = SDL_GetTicks() + 350;
+        else if (SDL_GetTicks() >= v.scrollAt) {
+            first = std::clamp(first + direction, 0, std::max(0, count - o.visible));
+            v.scrollAt = SDL_GetTicks() + 350;
+        }
+    }
+    Row({.gap = 5}, [&] {
+        if (first && Button("‹", {.id = o.id + ".back"}))
+            --first;
+        for (int i = first; i < std::min(first + o.visible, count); ++i) {
+            auto id = idOf(i);
+            const auto& item = items[i];
+            bool hot = over(v.hover, id), moving = from >= 0 && from != i && hot;
+            auto l = style("Button", {.className = i == active ? "tab" : "tabIdle", .id = id}, id);
+            if (o.reorderable)
+                v.draggable.insert(id);
+            if (o.closable && (v.click == id + ".close" || over(v.middle, id)))
+                result = {TabEvent::Close, i};
+            else if (v.click == id)
+                result = {TabEvent::Select, i};
+            else if (from >= 0 && from != i && over(v.drop, id))
+                result = {TabEvent::Move, from, i};
+            current->parent->children.push_back(
+                Box({Fixed(o.width), Fixed(38)}, {}, [=, &v](Canvas c) {
+                    Rect r = bounds(c);
+                    auto* cr = current->cr;
+                    l.panel(cr, r);
+                    v.targets.push_back({id, r});
+                    float right = r.x + r.width;
+                    auto text = l;
+                    text.center = false;
+                    text.label(cr, item.label,
+                               {r.x + 10, r.y, r.width - (o.closable || item.modified ? 39 : 20),
+                                r.height});
+                    Effects::get(cr)->ink.push_back(r);
+                    Rect button{right - 27, r.y + 7, 24, 24};
+                    if (o.closable)
+                        v.targets.push_back({id + ".close", button});
+                    if (item.modified && (!hot || !o.closable)) {
+                        source(cr, l.ink);
+                        cairo_arc(cr, right - 15, r.y + 19, 3.5, 0, 2 * G_PI);
+                        cairo_fill(cr);
+                    } else if (o.closable && (hot || i == active)) {
+                        if (v.hover == id + ".close") {
+                            Look bg;
+                            bg.apply("background:#858da836;border-radius:7");
+                            bg.panel(cr, button);
+                        }
+                        source(cr, l.ink);
+                        cairo_set_line_width(cr, 1.5);
+                        for (int sign : {-1, 1}) {
+                            cairo_move_to(cr, right - 19, r.y + 19 - 4 * sign);
+                            cairo_line_to(cr, right - 11, r.y + 19 + 4 * sign);
+                        }
+                        cairo_stroke(cr);
+                    }
+                    if (moving && v.drop.empty()) {
+                        source(cr, {96, 112, 232});
+                        cairo_rectangle(cr, (i > from ? right + 1 : r.x - 4), r.y, 3, r.height);
+                        cairo_fill(cr);
+                    }
+                }));
+        }
+        if (first + o.visible < count && Button("›", {.id = o.id + ".next"}))
+            ++first;
+    });
+    if (from >= 0 && (v.drop == o.id + ".next" || v.drop == o.id + ".back")) {
+        int destination =
+            v.drop == o.id + ".back" ? first : std::min(first + o.visible - 1, count - 1);
+        if (destination != from)
+            result = {TabEvent::Move, from, destination};
+    }
+    if (result.kind != TabEvent::None)
+        v.dirty = true;
+    return result;
+}
+bool TabBar(int& active, const std::vector<std::string>& labels, Tabs o) {
+    if (o.visible < 1)
+        throw std::invalid_argument("TabBar needs at least one visible tab");
+    auto& [first, last] = current->view.tabs[o.id];
+    if (active != last && active >= 0 && (active < first || active >= first + o.visible))
+        first = std::max(0, active - o.visible + 1);
+    last = active;
+    int count = int(labels.size());
+    first = std::clamp(first, 0, std::max(0, count - o.visible));
+    bool changed = false;
+    Row({.gap = 5}, [&] {
+        if (first && Button("‹", {.id = o.id + ".back"}))
+            --first;
+        for (int i = first; i < std::min(first + o.visible, count); ++i) {
+            if (Button(labels[i], {.width = Fixed(o.width),
+                                   .className = i == active ? "tab" : "",
+                                   .id = o.id + std::to_string(i)})) {
+                active = i;
+                changed = true;
+            }
+        }
+        if (first + o.visible < count && Button("›", {.id = o.id + ".next"}))
+            ++first;
+    });
+    return changed;
+}
+void Sidebar(Options o, Content f) {
+    o.height = Fill();
+    Column(o, f);
+}
+void StatusBar(Content f) { Row({.width = Fill(), .padding = 4, .gap = 20}, f); }
+void Tree(std::string name, bool& expanded, Content f) {
+    if (Button((expanded ? "⌄  " : "›  ") + name, {.width = Fill(),
+                                                   .height = Fixed(26),
+                                                   .className = "treeHeader",
+                                                   .css = "text-align:left",
+                                                   .id = "tree." + name}))
+        expanded = !expanded;
+    if (expanded)
+        f();
+}
+bool TreeItem(std::string name, bool selected, std::string id) {
+    return Button("◇   " + name, {.width = Fill(),
+                                  .className = selected ? "selected" : "treeItem",
+                                  .css = "text-align:left",
+                                  .id = id});
+}
+void MenuButton() {
+    auto& v = current->view;
+    if (Button("☰", {.id = "menu.toggle"}))
+        v.menu = !v.menu;
+    auto& node = current->parent->children.back();
+    node.paint = [draw = node.paint, &v](Canvas c) {
+        draw(c);
+        auto r = bounds(c);
+        v.popup = {r.x, r.y + r.height + 6};
+    };
+}
+namespace {
+void field(std::string& text, std::string hint, Options o, bool multi, EditorOptions props) {
+    auto& v = current->view;
+    std::string id = multi ? props.id : (o.id.empty() ? "search" : o.id);
+    auto& ed = v.editors[id];
+    Look l = style(multi ? "TextEditor" : "SearchBox", o);
+    if (multi && props.fontSize > 0)
+        l.font = props.fontSize;
+    current->parent->children.push_back(Box({multi ? Fill() : o.width, multi ? Fill() : o.height},
+                                            {170, 38}, [=, &text, &ed, &v](Canvas c) {
+                                                auto r = bounds(c);
+                                                v.targets.push_back({id, r});
+                                                if (!ed.events.empty())
+                                                    v.dirty = true;
+                                                ed.paint(current->cr, r, l, text, hint,
+                                                         v.focus == id, multi, props.wordWrap,
+                                                         multi && props.lineNumbers);
+                                            }));
+}
+} // namespace
+void TextEditor(std::string& text, EditorOptions o) { field(text, "", {}, true, o); }
+void SearchBox(std::string hint, std::string& text, Options o) { field(text, hint, o, false, {}); }
+
+void AppWindow::requestRedraw() { view.dirty = true; }
+SDL_Window* AppWindow::nativeHandle() const { return view.window.nativeHandle(); }
+int App::run() {
+    while (true) {
+        bool pending = false, open = false;
+        for (size_t i = 0; i < windows_.size(); ++i) {
+            auto& v = *windows_[i];
+            if (v.owner && (SDL_GetWindowFlags(v.owner) & SDL_WINDOW_HIDDEN))
+                v.closed = true;
+            if (v.closed) {
+                if (!(SDL_GetWindowFlags(v.window.nativeHandle()) & SDL_WINDOW_HIDDEN))
+                    SDL_HideWindow(v.window.nativeHandle());
+                continue;
+            }
+            open = true;
+            if (v.dirty)
+                render(v, sheet_);
+            pending |= v.dirty || v.closed;
+        }
+        if (!open)
+            return 0;
+        SDL_Event e;
+        if (!pending && !SDL_WaitEventTimeout(nullptr, 500)) {
+            for (auto& v : windows_)
+                v->dirty = true;
+            continue;
+        }
+        while (SDL_PollEvent(&e)) {
+            if (e.type == SDL_EVENT_QUIT) {
+                for (auto& v : windows_)
+                    if (!v->closed)
+                        v->closed = !v->allow || v->allow();
+                break;
+            }
+            for (auto& v : windows_)
+                if (!v->closed && SDL_GetWindowFromEvent(&e) == v->window.nativeHandle())
+                    v->event(e);
+            if (e.type == SDL_EVENT_MOUSE_BUTTON_UP || e.type == SDL_EVENT_TEXT_INPUT ||
+                e.type == SDL_EVENT_KEY_DOWN)
+                break;
+        }
+    }
+}
+} // namespace gui
+
+namespace gui {
+std::optional<Rect> AppWindow::bounds(std::string_view id) const {
+    for (auto& target : view.targets)
+        if (target.id == id || target.id.starts_with(std::string(id) + "##"))
+            return target.bounds;
+    return {};
+}
+void AppWindow::saveFrame(const std::string& path) const {
+    if (current && &current->view == &view) {
+#ifdef GUI_OPENGL
+        if (view.gl)
+            view.compositor().capture(cairo_get_target(current->cr));
+        else
+#endif
+            view.gpu->compositor().capture(cairo_get_target(current->cr));
+    }
+    if (!current || &current->view != &view ||
+        cairo_surface_write_to_png(cairo_get_target(current->cr), path.c_str()) !=
+            CAIRO_STATUS_SUCCESS)
+        throw std::runtime_error("Could not capture UI frame");
+}
+} // namespace gui
+
+namespace gui {
+SDL_GPUDevice* AppWindow::gpuDevice() const { return view.gpu ? view.gpu->device() : nullptr; }
+SDL_GPUDevice* CurrentDevice() {
+    auto& gpu = current->view.gpu;
+    return gpu ? gpu->device() : nullptr;
+}
+namespace {
+void imageCommand(Canvas c, SDL_GPUTexture* texture, ViewportOptions options,
+                  Uint32 glTexture = 0) {
+    auto* effects = Effects::get(current->cr);
+    auto& cmd = effects->commands.emplace_back();
+    cmd.kind = EffectCommand::Texture;
+    cmd.texture = texture;
+    cmd.glTexture = glTexture;
+    cmd.flip = options.flipY;
+    cmd.rect = {c.origin.x, c.origin.y, c.size.x * c.scale, c.size.y * c.scale};
+    if (options.continuous)
+        current->view.dirty = true;
+}
+} // namespace
+
+void Image(SDL_GPUTexture* texture, ViewportOptions options) {
+    if (!texture || !CurrentDevice())
+        throw std::invalid_argument("Image requires an SDL GPU texture");
+    current->parent->children.push_back(Box({options.width, options.height}, {}, [=](Canvas c) {
+        if (c.size.x > 0 && c.size.y > 0)
+            imageCommand(c, texture, options);
+    }));
+}
+
+void Viewport(std::string id, std::function<void(const Framebuffer&)> draw,
+              ViewportOptions options) {
+    current->parent->children.push_back(Box({options.width, options.height}, {}, [=](Canvas c) {
+        auto& v = current->view;
+        if (c.size.x <= 0 || c.size.y <= 0)
+            return;
+        if (!v.activeViewports.insert(id).second)
+            throw std::invalid_argument("Duplicate viewport ID: " + id);
+        auto& buffer = v.viewports[id];
+        Uint32 w = std::max(1l, std::lround(c.size.x * c.scale)),
+               h = std::max(1l, std::lround(c.size.y * c.scale));
+#ifdef GUI_OPENGL
+        if (v.gl) {
+            buffer.frame.glTexture = v.compositor().viewport(id, w, h);
+            buffer.frame.width = w;
+            buffer.frame.height = h;
+        } else
+#endif
+            buffer.resize(v.gpu->device(), w, h);
+        buffer.frame.input = c.input;
+        buffer.frame.input.pressed = v.justPressed == id;
+        buffer.frame.input.released = v.justReleased == id;
+        buffer.frame.input.down = v.pressed == id;
+        buffer.frame.input.mouse = {c.input.mouse.x * c.scale, c.input.mouse.y * c.scale};
+        buffer.frame.hovered = c.input.mouse.x >= 0 && c.input.mouse.y >= 0 &&
+                               c.input.mouse.x < c.size.x && c.input.mouse.y < c.size.y;
+        v.targets.push_back({id, bounds(c)});
+        draw(buffer.frame);
+        imageCommand(c, buffer.frame.texture, options, buffer.frame.glTexture);
+    }));
+}
+} // namespace gui
+
+namespace gui::detail {
+DockInput dockInput() {
+    auto& v = current->view;
+    return {v.pointer, v.drag, !v.drop.empty()};
+}
+void dockHandle(const std::string& id) { current->view.draggable.insert(id); }
+void preview(Rect r) { current->view.preview = r; }
+void region(std::function<void(Rect)> fn) {
+    auto& paint = current->parent->paint;
+    paint = [draw = std::move(paint), fn = std::move(fn)](Canvas c) {
+        if (draw)
+            draw(c);
+        fn(bounds(c));
+    };
+}
+} // namespace gui::detail
