@@ -6,7 +6,13 @@
 
 namespace gui {
 void Editor::paint(cairo_t* cr, Rect r, Look look, std::string& text, std::string placeholder,
-                   bool focused, bool multiline, bool wrap, bool numbers) {
+                   bool focused, bool multiline, bool wrap, bool numbers, double now,
+                   bool windowActive, double& wakeAt) {
+    if (focused && !wasFocused)
+        caretEpoch = now; // solid while the field is first focused or typing
+    wasFocused = focused;
+    if (!events.empty())
+        caretEpoch = now;
     look.panel(cr, r);
     Effects::get(cr)->ink.push_back(r);
     cairo_save(cr);
@@ -190,7 +196,18 @@ void Editor::paint(cairo_t* cr, Rect r, Look look, std::string& text, std::strin
     }
     cairo_move_to(cr, 0, 0);
     pango_cairo_show_layout(cr, layout);
-    if (focused) {
+    bool showCaret = false;
+    if (focused && windowActive) {
+        constexpr double period = 530.0;
+        double elapsed = now - caretEpoch;
+        double phase = elapsed > 0 ? std::fmod(elapsed, period * 2.0) : 0.0;
+        showCaret = elapsed <= 0 || phase < period;
+        double next = now + (showCaret ? period - phase : period * 2.0 - phase);
+        if (next <= now)
+            next = now + 1.0;
+        wakeAt = wakeAt > 0 ? std::min(wakeAt, next) : next;
+    }
+    if (showCaret) {
         source(cr, look.ink);
         cairo_rectangle(cr, caret.x, caret.y, 1.5, caret.height);
         cairo_fill(cr);

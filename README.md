@@ -68,7 +68,10 @@ presentation, so they measure more than shader execution.
 `SearchBox` and `TextEditor` return `true` on the frame after Enter submits
 them. Fields always submit on Enter. Editors insert a newline instead unless
 `EditorOptions::submitOnEnter` is set, which makes Enter submit and
-Shift+Enter insert a newline. Clicking outside a field releases it.
+Shift+Enter insert a newline. Clicking outside a field releases it. The caret
+blinks while a field is focused in the active window and stays solid while
+typing or moving the cursor; blinking schedules a one-shot wake for the next
+toggle instead of redrawing continuously.
 
 ```cpp
 if (gui::TextEditor(draft, {.id = "composer", .lineNumbers = false, .submitOnEnter = true}))

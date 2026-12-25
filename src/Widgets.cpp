@@ -160,6 +160,8 @@ struct View {
     int chosenIndex = -1;
     // Animations: frame clock, stylesheet keyframes and per-widget state.
     double now = 0;
+    double wakeAt = 0; // next one-shot wake time for caret blinking, 0 when none
+    bool windowActive = true;
     std::uint64_t frame = 0;
     bool animating = false;
     const Keyframes* keyframes = nullptr;
@@ -536,7 +538,14 @@ struct View {
             menuCursor.clear();
             menu = false;
             dropdown.open = false;
+            windowActive = false;
             updateCursor();
+        }
+        if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
+            windowActive = true;
+            double t = double(SDL_GetTicksNS()) / 1e6;
+            for (auto& [fieldId, ed] : editors)
+                ed.caretEpoch = t;
         }
         if (e.type == SDL_EVENT_KEY_DOWN) {
             if (e.key.key == SDLK_ESCAPE) {
@@ -906,6 +915,7 @@ bool label(std::string type, std::string text, Options o) {
 void render(View& view, const StyleSheetData* sheet) {
     view.dirty = false;
     view.now = double(SDL_GetTicksNS()) / 1e6;
+    view.wakeAt = 0;
     view.animating = false;
     view.keyframes = &sheet->keyframes;
     ++view.frame;
@@ -1696,7 +1706,8 @@ bool field(std::string& text, std::string hint, Options o, bool multi, EditorOpt
                                                 ed.paint(current->cr, r, l, text,
                                                          multi ? props.placeholder : hint,
                                                          v.focus == id, multi, props.wordWrap,
-                                                         multi && props.lineNumbers);
+                                                         multi && props.lineNumbers, v.now,
+                                                         v.windowActive, v.wakeAt);
                                             }));
     bool submitted = v.submit == id;
     if (submitted)
@@ -1739,10 +1750,31 @@ int App::run() {
         if (!open)
             return 0;
         SDL_Event e;
-        if (!pending && !SDL_WaitEventTimeout(nullptr, 500)) {
-            for (auto& v : windows_)
-                v->dirty = true;
-            continue;
+        if (!pending) {
+            double nowMs = double(SDL_GetTicksNS()) / 1e6;
+            int timeout = 500;
+            bool hasWake = false;
+            for (auto& v : windows_) {
+                if (v->closed || v->wakeAt <= 0)
+                    continue;
+                int remaining = std::max(1, int(std::ceil(v->wakeAt - nowMs)));
+                timeout = hasWake ? std::min(timeout, remaining) : remaining;
+                hasWake = true;
+            }
+            if (!SDL_WaitEventTimeout(nullptr, timeout)) {
+                double t = double(SDL_GetTicksNS()) / 1e6;
+                bool wakeDue = false;
+                for (auto& v : windows_) {
+                    if (!v->closed && v->wakeAt > 0 && t + 0.5 >= v->wakeAt) {
+                        v->dirty = true;
+                        wakeDue = true;
+                    }
+                }
+                if (!wakeDue)
+                    for (auto& v : windows_)
+                        v->dirty = true;
+                continue;
+            }
         }
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_EVENT_QUIT) {
