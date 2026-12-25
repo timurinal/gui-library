@@ -63,6 +63,30 @@ redraws of the Glass theme. Compare the same window dimensions, display
 scale, compositor and build type. The reported times include UI work and
 presentation, so they measure more than shader execution.
 
+### Keyboard and text fields
+
+`SearchBox` and `TextEditor` return `true` on the frame after Enter submits
+them. Fields always submit on Enter. Editors insert a newline instead unless
+`EditorOptions::submitOnEnter` is set, which makes Enter submit and
+Shift+Enter insert a newline. Clicking outside a field releases it.
+
+```cpp
+if (gui::TextEditor(draft, {.id = "composer", .lineNumbers = false, .submitOnEnter = true}))
+    send(draft);
+```
+
+Tab and Shift+Tab move keyboard focus between buttons and fields in layout
+order and wrap around. Clicking a button gives it focus too. Return presses
+a focused button and Space presses it on release, like a click. Keyboard
+focus draws a ring outside the focused widget, and a focused single-line
+field always shows one, unless the stylesheet has a `:focus` rule for it.
+Pass `.focusable = false` to leave a button out of the Tab order. Editors
+release focus on Tab; `tabIndent` keeps Tab for indentation, as in Slate, and
+Ctrl+Tab still leaves. Use `window.focus(id)` to focus a button or field.
+
+The menu popup works from the keyboard. Up and Down move, Return picks,
+and Escape, Tab or Left closes it.
+
 ### Docking and engine viewports
 
 Run `./build/studio`. Drag tabs to a pane edge to split it or to its center
@@ -231,7 +255,7 @@ window.update += [&] {
 ```
 
 The CSS subset supports widget types, a single class, IDs and button
-`:hover` and `:active` states. Rules apply in type, class, ID, inline
+`:hover`, `:active` and `:focus` states. Rules apply in type, class, ID, inline
 and interaction order. Use hex RGB or RGBA, transparent, two-color
 linear-gradient, solid borders, corner radius, one outer box-shadow,
 backdrop-filter blur, font-family, numeric font-weight, font-size and

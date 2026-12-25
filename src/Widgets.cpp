@@ -16,6 +16,7 @@ namespace gui {
 struct Target {
     std::string id;
     Rect bounds;
+    bool focusable = false;
 };
 struct View {
     Window window;
@@ -36,20 +37,30 @@ struct View {
     std::map<std::string, Editor> editors;
     std::map<std::string, std::pair<int, int>> tabs;
     std::function<bool()> allow;
+    // Keyboard focus: an editor or a focusable target. Empty when nothing has it.
     std::string focus;
+    // Show the focus ring. Set by keyboard and programmatic focus, cleared by clicks.
+    bool focusVisible = false;
     bool menu = false;
+    std::string menuCursor;
     Rect popup{};
-    void setFocus(std::string id) {
+    void setFocus(std::string id, bool keyboard = true) {
+        space.clear();
         focus = std::move(id);
-        if (focus.empty())
-            SDL_StopTextInput(window.nativeHandle());
-        else
+        focusVisible = keyboard && !focus.empty();
+        if (editors.contains(focus))
             SDL_StartTextInput(window.nativeHandle());
+        else
+            SDL_StopTextInput(window.nativeHandle());
         dirty = true;
     }
     bool dirty = true, closed = false;
     std::vector<Target> targets;
     std::string hover, pressed, click;
+    // Button held with Space, which activates on release like a mouse click.
+    std::string space;
+    // Field that received Enter. Like click, it lasts until the next frame's widget calls.
+    std::string submit;
     std::string drag, drop, middle;
     Uint64 scrollAt{};
     // SDL rounds each drawable axis independently at fractional scales.
@@ -118,6 +129,35 @@ struct View {
         }
         return {};
     }
+    const Target* target(const std::string& id) const {
+        for (auto it = targets.rbegin(); it != targets.rend(); ++it)
+            if (it->id == id)
+                return &*it;
+        return nullptr;
+    }
+    bool isEditor() const { return editors.contains(focus); }
+    // Tab and Shift+Tab visit buttons and fields in layout order.
+    void traverse(bool backward) {
+        const int n = int(targets.size());
+        int at = backward ? 0 : -1;
+        for (int i = 0; i < n; ++i)
+            if (targets[i].id == focus)
+                at = i;
+        for (int k = 1; k <= n; ++k) {
+            auto& t = targets[(at + (backward ? n - k : k)) % n];
+            if (t.focusable && t.bounds.width > 0 && t.bounds.height > 0) {
+                setFocus(t.id);
+                return;
+            }
+        }
+    }
+    std::vector<std::string> menuItems() const {
+        std::vector<std::string> ids;
+        for (auto& m : menus)
+            for (auto& a : m.actions)
+                ids.push_back("menu." + m.name + "." + a.label);
+        return ids;
+    }
     void event(const SDL_Event& e) {
         if (!window.processEvent(context, e)) {
             closed = !allow || allow();
@@ -133,6 +173,8 @@ struct View {
             auto next = hit(e.motion.x, e.motion.y);
             Vec2 point{e.motion.x * ratio.x, e.motion.y * ratio.y};
             pointer = point;
+            if (menu && next.starts_with("menu."))
+                menuCursor.clear();
             if (editors.contains(pressed)) {
                 auto& queue = editors[pressed].events;
                 if (!queue.empty() && queue.back().extend)
@@ -151,22 +193,33 @@ struct View {
             hover = std::move(next);
             return;
         }
-        if (e.type == SDL_EVENT_KEY_UP)
+        if (e.type == SDL_EVENT_KEY_UP) {
+            if (e.key.key == SDLK_SPACE && !space.empty()) {
+                click = space;
+                space.clear();
+                dirty = true;
+            }
             return;
+        }
+        bool editor = isEditor();
+        // Printable keys reach a focused field as text input instead.
         if (e.type == SDL_EVENT_KEY_DOWN && e.key.key >= 32 && e.key.key <= 126 &&
-            !(e.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI)))
+            !(e.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) && !(e.key.key == SDLK_SPACE && !editor))
             return;
         dirty = true;
         if (e.type == SDL_EVENT_WINDOW_MOUSE_LEAVE)
             hover.clear();
         if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
-            drag = pressed = hover = "";
+            drag = pressed = hover = space = "";
+            menuCursor.clear();
             menu = false;
         }
         if (e.type == SDL_EVENT_KEY_DOWN) {
             if (e.key.key == SDLK_ESCAPE) {
                 drag.clear();
                 pressed.clear();
+                space.clear();
+                menuCursor.clear();
                 menu = false;
                 return;
             }
@@ -176,13 +229,52 @@ struct View {
                         if (a.shortcut && a.shortcut == e.key.key &&
                             !(e.key.mod & SDL_KMOD_SHIFT)) {
                             menu = false;
+                            menuCursor.clear();
                             a.invoke();
                             return;
                         }
-            if (!focus.empty())
+            bool enter = e.key.key == SDLK_RETURN || e.key.key == SDLK_KP_ENTER;
+            bool shift = e.key.mod & SDL_KMOD_SHIFT, ctrl = e.key.mod & SDL_KMOD_CTRL;
+            if (menu) {
+                if (e.key.key == SDLK_TAB || e.key.key == SDLK_LEFT || e.key.key == SDLK_RIGHT) {
+                    menuCursor.clear();
+                    menu = false;
+                } else {
+                    // The open popup owns the keyboard: arrows move, Return picks.
+                    auto items = menuItems();
+                    auto current = std::ranges::find(items, menuCursor.empty() ? hover : menuCursor);
+                    auto n = int(items.size());
+                    if ((e.key.key == SDLK_DOWN || e.key.key == SDLK_UP) && n) {
+                        int at = current == items.end() ? (e.key.key == SDLK_UP ? 0 : -1)
+                                                        : int(current - items.begin());
+                        menuCursor = items[(at + (e.key.key == SDLK_DOWN ? 1 : -1) + n) % n];
+                    } else if (enter && current != items.end())
+                        click = *current;
+                    return;
+                }
+            }
+            if (e.key.key == SDLK_TAB && (!editor || ctrl || !editors[focus].tabIndent)) {
+                traverse(shift);
+                return;
+            }
+            if (editor) {
+                if (enter && !(e.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) &&
+                    (!editors[focus].multiline || (editors[focus].submitOnEnter && !shift))) {
+                    submit = focus;
+                    return;
+                }
                 editors[focus].events.push_back({e.key.key, e.key.mod});
+            } else if (auto* focused = target(focus);
+                       focused && focused->focusable &&
+                       !(e.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI | SDL_KMOD_ALT))) {
+                // Return fires on press. Space fires on release so it can be held.
+                if (enter && !e.key.repeat)
+                    click = focus;
+                else if (e.key.key == SDLK_SPACE)
+                    space = focus;
+            }
         }
-        if (e.type == SDL_EVENT_TEXT_INPUT && !focus.empty() && !menu)
+        if (e.type == SDL_EVENT_TEXT_INPUT && editor && !menu)
             editors[focus].events.push_back({.insert = e.text.text});
         if (e.type == SDL_EVENT_MOUSE_WHEEL && editors.contains(hover))
             editors[hover].scroll -= e.wheel.y * 42;
@@ -201,10 +293,16 @@ struct View {
                     return;
                 }
                 down = {e.button.x * ratio.x, e.button.y * ratio.y};
+                space.clear();
                 justPressed = pressed = hover;
+                // Focus follows the mouse: fields and buttons take it, anything else releases it.
                 if (editors.contains(hover)) {
-                    setFocus(hover);
+                    setFocus(hover, false);
                     editors[focus].events.push_back({.point = down});
+                } else if (auto* t = target(hover); t && t->focusable) {
+                    setFocus(hover, false);
+                } else {
+                    setFocus({}, false);
                 }
             } else if (!drag.empty()) {
                 drop = hover.empty() ? "#outside" : hover;
@@ -238,7 +336,7 @@ Look style(std::string type, const Options& o, const std::string& id = {}) {
     if (type == "Window")
         l.apply("background:#f7f8fb");
     const auto& sheet = current->sheet;
-    bool stateStyle = false;
+    bool stateStyle = false, focusStyle = false;
     std::string rules[3], states[3];
     for (size_t i = 0; i < sheet.size();) {
         auto start = sheet.find_first_not_of(" \n\t\r", i);
@@ -259,8 +357,12 @@ Look style(std::string type, const Options& o, const std::string& id = {}) {
             if (colon == selector.npos)
                 rules[priority] += rule;
             else if (!id.empty() && ((selector.substr(colon) == ":hover" && v.hover == id) ||
-                                     (selector.substr(colon) == ":active" && v.pressed == id)))
+                                     (selector.substr(colon) == ":active" &&
+                                      (v.pressed == id || v.space == id)) ||
+                                     (selector.substr(colon) == ":focus" && v.focus == id))) {
                 states[priority] += rule;
+                focusStyle |= selector.substr(colon) == ":focus";
+            }
         }
         i = b + 1;
     }
@@ -280,13 +382,18 @@ Look style(std::string type, const Options& o, const std::string& id = {}) {
             stateStyle = true;
             l.apply(state);
         }
-    if (!stateStyle && !id.empty() && v.hover == id) {
-        auto tint = [&](Uint8 c) { return Uint8(c * (v.pressed == id ? 0.82 : 0.94)); };
+    // Buttons without state rules still answer the pointer.
+    if (!stateStyle && type == "Button" && !id.empty() && (v.hover == id || v.space == id)) {
+        bool down = v.pressed == id || v.space == id;
+        auto tint = [&](Uint8 c) { return Uint8(c * (down ? 0.82 : 0.94)); };
         if (!l.bg.a)
             l.bg = l.ink.r > 180 ? Color{63, 68, 88} : Color{226, 230, 241};
         else
             l.bg = {tint(l.bg.r), tint(l.bg.g), tint(l.bg.b), l.bg.a};
     }
+    // Keyboard focus shows the default ring unless the sheet styles :focus.
+    // Single-line fields always show it; their caret alone is easy to miss.
+    l.focus = !id.empty() && v.focus == id && !focusStyle && (v.focusVisible || type == "SearchBox");
     return l;
 }
 Rect bounds(Canvas c, float pad = 0) {
@@ -325,7 +432,7 @@ bool label(std::string type, std::string text, Options o) {
         }
         l.label(current->cr, text, content);
         if (button)
-            current->view.targets.push_back({id, r});
+            current->view.targets.push_back({id, r, o.focusable});
     }));
     if (button && frame.view.click == id) {
         frame.view.click.clear();
@@ -409,7 +516,7 @@ void render(View& view, const std::string& sheet) {
                 view.targets.push_back({id, r});
                 Look item;
                 item.font = 14;
-                if (view.hover == id) {
+                if (view.hover == id || view.menuCursor == id) {
                     item.apply("background:#e9edfa;border-radius:7");
                     item.panel(frame.cr, r);
                 }
@@ -435,6 +542,7 @@ void render(View& view, const std::string& sheet) {
     view.justReleased.clear();
     view.middle.clear();
     view.click.clear();
+    view.submit.clear();
     view.window.endFrame(view.context);
     cairo_identity_matrix(frame.cr);
     for (auto [r, color] : view.context.drawList().commands()) {
@@ -499,7 +607,7 @@ void AppWindow::close() { view.closed = !view.allow || view.allow(); }
 void AppWindow::setMenu(std::vector<Menu> m) { view.menus = std::move(m); }
 void AppWindow::focus(std::string id) { view.setFocus(std::move(id)); }
 void AppWindow::edit(SDL_Keycode key) {
-    if (!view.focus.empty())
+    if (view.isEditor())
         view.editors[view.focus].events.push_back({key, SDL_KMOD_CTRL});
     view.dirty = true;
 }
@@ -659,8 +767,10 @@ bool TreeItem(std::string name, bool selected, std::string id) {
 }
 void MenuButton() {
     auto& v = current->view;
-    if (Button("☰", {.id = "menu.toggle"}))
+    if (Button("☰", {.id = "menu.toggle"})) {
         v.menu = !v.menu;
+        v.menuCursor.clear();
+    }
     auto& node = current->parent->children.back();
     node.paint = [draw = node.paint, &v](Canvas c) {
         draw(c);
@@ -669,27 +779,36 @@ void MenuButton() {
     };
 }
 namespace {
-void field(std::string& text, std::string hint, Options o, bool multi, EditorOptions props) {
+bool field(std::string& text, std::string hint, Options o, bool multi, EditorOptions props) {
     auto& v = current->view;
     std::string id = multi ? props.id : (o.id.empty() ? "search" : o.id);
     auto& ed = v.editors[id];
-    Look l = style(multi ? "TextEditor" : "SearchBox", o);
+    ed.multiline = multi;
+    ed.submitOnEnter = props.submitOnEnter;
+    ed.tabIndent = props.tabIndent;
+    Look l = style(multi ? "TextEditor" : "SearchBox", o, id);
     if (multi && props.fontSize > 0)
         l.font = props.fontSize;
     current->parent->children.push_back(Box({multi ? Fill() : o.width, multi ? Fill() : o.height},
                                             {170, 38}, [=, &text, &ed, &v](Canvas c) {
                                                 auto r = bounds(c);
-                                                v.targets.push_back({id, r});
+                                                v.targets.push_back({id, r, true});
                                                 if (!ed.events.empty())
                                                     v.dirty = true;
                                                 ed.paint(current->cr, r, l, text, hint,
                                                          v.focus == id, multi, props.wordWrap,
                                                          multi && props.lineNumbers);
                                             }));
+    bool submitted = v.submit == id;
+    if (submitted)
+        v.submit.clear();
+    return submitted;
 }
 } // namespace
-void TextEditor(std::string& text, EditorOptions o) { field(text, "", {}, true, o); }
-void SearchBox(std::string hint, std::string& text, Options o) { field(text, hint, o, false, {}); }
+bool TextEditor(std::string& text, EditorOptions o) { return field(text, "", {}, true, o); }
+bool SearchBox(std::string hint, std::string& text, Options o) {
+    return field(text, std::move(hint), std::move(o), false, {});
+}
 
 void AppWindow::requestRedraw() { view.dirty = true; }
 SDL_Window* AppWindow::nativeHandle() const { return view.window.nativeHandle(); }

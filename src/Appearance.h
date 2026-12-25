@@ -9,7 +9,7 @@ struct Look {
     float radius = 0, line = 0, font = 15, dx = 0, dy = 0, softness = 0, blur = 0;
     int weight = 400;
     std::string family = "Sans";
-    bool center = false;
+    bool center = false, focus = false; // focus draws the default keyboard focus ring
     void apply(std::string declarations);
     void panel(cairo_t*, Rect) const;
     Vec2 label(cairo_t*, const std::string&, Rect bounds = {}) const;

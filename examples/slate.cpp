@@ -350,7 +350,8 @@ Ctrl + Z    Undo
                              {.height = Fixed(28), .className = "muted"});
                     });
                     Column({.width = Fill(), .height = Fill(), .padding = 12, .className = "sheet"},
-                           [&] { TextEditor(doc.text, {identifier(), wrap, numbers, font}); });
+                           // The editor indents with Tab like an IDE; Ctrl+Tab moves focus out.
+                    [&] { TextEditor(doc.text, {identifier(), wrap, numbers, font, false, true}); });
                     StatusBar([&] {
                         Text(std::format("{} lines", std::ranges::count(doc.text, '\n') + 1),
                              {.className = "muted"});

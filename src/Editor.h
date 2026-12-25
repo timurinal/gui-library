@@ -12,6 +12,8 @@ struct Editor {
     int cursor = 0, anchor = 0;
     double scroll = 0, pan = 0;
     bool reveal = true, drag = false;
+    // Widgets describe their field here before events are classified.
+    bool multiline = false, submitOnEnter = false, tabIndent = false;
     struct Event {
         SDL_Keycode key{};
         SDL_Keymod mod{};

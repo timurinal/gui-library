@@ -22,6 +22,8 @@ struct Options {
     Size width = Size::Fit(), height = Size::Fit();
     float padding = 0, gap = 0;
     std::string className, css, id;
+    // Buttons join the Tab order unless this is false.
+    bool focusable = true;
 };
 struct Update {
     std::vector<std::function<void()>> callbacks;
@@ -74,9 +76,14 @@ struct EditorOptions {
     std::string id = "editor";
     bool wordWrap = true, lineNumbers = true;
     float fontSize = 0;
+    // Return submits instead of inserting a newline. Shift+Return inserts one.
+    bool submitOnEnter = false;
+    // Tab indents instead of moving focus. Ctrl+Tab still leaves the editor.
+    bool tabIndent = false;
 };
-void TextEditor(std::string& text, EditorOptions options = {});
-void SearchBox(std::string hint, std::string& text, Options options = {});
+// Both return true on the frame after Enter submits the field.
+bool TextEditor(std::string& text, EditorOptions options = {});
+bool SearchBox(std::string hint, std::string& text, Options options = {});
 void MenuButton();
 struct Tabs {
     std::string id = "tab";

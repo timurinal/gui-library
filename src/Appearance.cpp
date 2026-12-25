@@ -81,7 +81,18 @@ void Look::apply(std::string declarations) {
             throw std::invalid_argument("Unknown style: " + rule);
     }
 }
-void Look::panel(cairo_t* cr, Rect r) const { Effects::get(cr)->panel(cr, r, *this); }
+void Look::panel(cairo_t* cr, Rect r) const {
+    auto* effects = Effects::get(cr);
+    effects->panel(cr, r, *this);
+    if (focus) {
+        // The ring sits outside the widget, so focusing never shifts layout.
+        Look ring;
+        ring.line = 2;
+        ring.edge = {83, 93, 218};
+        ring.radius = radius + 3;
+        effects->panel(cr, {r.x - 3, r.y - 3, r.width + 6, r.height + 6}, ring);
+    }
+}
 Vec2 Look::label(cairo_t* cr, const std::string& s, Rect r) const {
     auto* layout = pango_cairo_create_layout(cr);
     auto* desc = pango_font_description_new();

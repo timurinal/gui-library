@@ -51,6 +51,8 @@ void Editor::paint(cairo_t* cr, Rect r, Look look, std::string& text, std::strin
         stack.push_back({text, cursor});
     };
     auto replace = [&](std::string value) {
+        // Text input may deliver Return as "\r". Keep pasted line endings normal.
+        std::erase(value, '\r');
         if (!multiline)
             std::replace(value.begin(), value.end(), '\n', ' ');
         remember(undo);
@@ -108,7 +110,7 @@ void Editor::paint(cairo_t* cr, Rect r, Look look, std::string& text, std::strin
                 anchor = key == SDLK_BACKSPACE ? prev() : next();
             if (cursor != anchor)
                 replace("");
-        } else if (key == SDLK_RETURN && multiline)
+        } else if ((key == SDLK_RETURN || key == SDLK_KP_ENTER) && multiline)
             replace("\n");
         else if (key == SDLK_TAB && multiline)
             replace("    ");
