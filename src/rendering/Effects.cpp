@@ -54,13 +54,18 @@ void Effects::flush(cairo_t* cr) {
     ink.clear();
 }
 void Effects::panel(cairo_t* cr, Rect r, const Look& look) {
-    if (r.width <= 0 || r.height <= 0 ||
-        (!look.bg.a && !look.gradient && !look.shadow.a && look.line <= 0 && look.blur <= 0))
+    if (r.width <= 0 || r.height <= 0 || look.opacity <= 0)
         return;
-    float margin = std::max(look.line / 2, look.blur * 3);
-    if (look.shadow.a)
-        margin =
-            std::max(margin, look.softness * 2 + std::max(std::abs(look.dx), std::abs(look.dy)));
+    if (!look.bg.a && !look.gradient && !look.hasShadow() && look.line <= 0 && look.blur <= 0 &&
+        look.glass <= 0)
+        return;
+    bool blur = look.blur > 0 || look.glass > 0;
+    float blurSigma = look.blur > 0 ? look.blur : 18.f;
+    float margin = std::max(look.line / 2, blur ? blurSigma * 3.2f : 0.f);
+    for (const auto& shadow : look.shadows)
+        if (shadow.color.a)
+            margin = std::max(margin, shadow.softness * 2 +
+                                          std::max(std::abs(shadow.dx), std::abs(shadow.dy)));
     if (std::ranges::any_of(ink, [&](Rect i) {
             return i.x < r.x + r.width + margin && r.x < i.x + i.width + margin &&
                    i.y < r.y + r.height + margin && r.y < i.y + i.height + margin;
@@ -75,10 +80,12 @@ void Effects::panel(cairo_t* cr, Rect r, const Look& look) {
     c.look = look;
     auto& l = c.look;
     l.radius *= s;
-    l.dx *= s;
-    l.dy *= s;
     l.line *= s;
-    l.softness *= s;
-    l.blur *= s;
+    l.blur = blur ? blurSigma * s : 0;
+    for (auto& shadow : l.shadows) {
+        shadow.dx *= s;
+        shadow.dy *= s;
+        shadow.softness *= s;
+    }
 }
 } // namespace gui

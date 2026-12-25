@@ -26,7 +26,7 @@ class Compositor {
     SDL_GPUDevice* device;
     SDL_GPUGraphicsPipeline* pipeline{};
     SDL_GPUSampler* sampler{};
-    SDL_GPUTexture *target{}, *scratch{}, *overlay{};
+    SDL_GPUTexture *target{}, *scratch{}, *overlay{}, *blurred{};
     SDL_GPUTransferBuffer* staging{};
     Uint32 width{}, height{};
     void resize(Uint32, Uint32);

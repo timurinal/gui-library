@@ -11,7 +11,7 @@ struct OpenGLSurface::State {
         ~Texture();
     };
     std::map<std::string, Texture> viewports;
-    Texture target, scratch, overlay;
+    Texture target, scratch, overlay, blurred;
     Uint32 program{}, vao{}, ubo{}, fbo{}, sampler{};
     int bounds{};
     State();

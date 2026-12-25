@@ -35,6 +35,23 @@ float number(std::string s) {
         throw std::invalid_argument("Invalid length " + s);
     return std::clamp(x, -4096.f, 4096.f);
 }
+std::vector<std::string> commas(const std::string& s) {
+    std::vector<std::string> parts;
+    int depth = 0;
+    size_t start = 0;
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '(')
+            ++depth;
+        else if (s[i] == ')')
+            --depth;
+        else if (s[i] == ',' && depth == 0) {
+            parts.push_back(trim(s.substr(start, i - start)));
+            start = i + 1;
+        }
+    }
+    parts.push_back(trim(s.substr(start)));
+    return parts;
+}
 } // namespace
 void Look::apply(std::string declarations) {
     std::istringstream rules(declarations);
@@ -46,9 +63,10 @@ void Look::apply(std::string declarations) {
         std::istringstream parts(v);
         std::string a, b, c, d;
         parts >> a >> b >> c >> d;
-        if (key == "color")
+        if (key == "color") {
             ink = color(v);
-        else if (key == "background") {
+            setMask |= MaskInk;
+        } else if (key == "background") {
             if (v.starts_with("linear-gradient(")) {
                 auto comma = v.find(',');
                 bg = color(trim(v.substr(16, comma - 16)));
@@ -57,43 +75,111 @@ void Look::apply(std::string declarations) {
                 bg = color(v);
                 gradient.reset();
             }
-        } else if (key == "font-size")
+            setMask |= MaskBg;
+        } else if (key == "font-size") {
             font = std::max(1.f, number(v));
-        else if (key == "font-weight")
+        } else if (key == "font-weight") {
             weight = int(number(v));
-        else if (key == "font-family")
+        } else if (key == "font-family") {
             family = v;
-        else if (key == "text-align")
+        } else if (key == "text-align") {
             center = v == "center";
-        else if (key == "border-radius")
+        } else if (key == "border-radius") {
             radius = std::max(0.f, number(v));
-        else if (key == "border") {
+            setMask |= MaskRadius;
+        } else if (key == "border") {
             line = std::max(0.f, number(a));
             edge = color(c);
+            setMask |= MaskBorder;
         } else if (key == "box-shadow") {
-            dx = number(a);
-            dy = number(b);
-            softness = std::clamp(number(c), 0.f, 80.f);
-            shadow = color(d);
-        } else if (key == "backdrop-filter" && v.starts_with("blur("))
-            blur = std::clamp(number(v.substr(5, v.size() - 6)), 0.f, 80.f);
-        else
+            // A comma-separated list of outer shadows; later layers paint underneath.
+            shadows.clear();
+            for (auto& layer : commas(v)) {
+                std::istringstream tok(layer);
+                std::vector<std::string> t;
+                for (std::string word; tok >> word;)
+                    t.push_back(word);
+                if (t.size() < 3)
+                    throw std::invalid_argument("Invalid box-shadow: " + rule);
+                Shadow shadow;
+                size_t at = 0;
+                shadow.dx = number(t[at++]);
+                shadow.dy = number(t[at++]);
+                shadow.softness = std::clamp(number(t[at++]), 0.f, 120.f);
+                if (at < t.size() && t[at].starts_with("#"))
+                    shadow.color = color(t[at]);
+                else if (at + 1 < t.size())
+                    shadow.color = color(t[at + 1]); // skip an optional spread
+                shadows.push_back(shadow);
+            }
+            setMask |= MaskShadow;
+        } else if (key == "backdrop-filter") {
+            // blur(Npx) and saturate(X) in any order.
+            auto blurAt = v.find("blur(");
+            if (blurAt != v.npos) {
+                auto close = v.find(')', blurAt);
+                if (close == v.npos)
+                    throw std::invalid_argument("Invalid backdrop-filter: " + rule);
+                blur = std::clamp(number(v.substr(blurAt + 5, close - blurAt - 5)), 0.f, 120.f);
+            }
+            auto satAt = v.find("saturate(");
+            if (satAt != v.npos) {
+                auto close = v.find(')', satAt);
+                if (close == v.npos)
+                    throw std::invalid_argument("Invalid backdrop-filter: " + rule);
+                saturation = std::clamp(std::stof(v.substr(satAt + 9, close - satAt - 9)), 0.f, 4.f);
+            }
+            setMask |= MaskBlur;
+        } else if (key == "glass") {
+            if (v == "liquid")
+                glass = 1;
+            else
+                glass = std::clamp(std::stof(v), 0.f, 2.f);
+            setMask |= MaskGlass;
+        } else if (key == "opacity") {
+            opacity = std::clamp(std::stof(v), 0.f, 1.f);
+            setMask |= MaskOpacity;
+        } else
             throw std::invalid_argument("Unknown style: " + rule);
     }
 }
+bool Look::hasShadow() const {
+    for (const auto& s : shadows)
+        if (s.color.a)
+            return true;
+    return false;
+}
+Look Look::withOpacity() const {
+    if (opacity >= 1)
+        return *this;
+    Look faded = *this;
+    auto fade = [&](Color& c) { c.a = Uint8(std::lround(c.a * opacity)); };
+    fade(faded.ink);
+    fade(faded.bg);
+    fade(faded.edge);
+    if (faded.gradient)
+        fade(*faded.gradient);
+    for (auto& s : faded.shadows)
+        fade(s.color);
+    faded.opacity = 1;
+    return faded;
+}
 void Look::panel(cairo_t* cr, Rect r) const {
     auto* effects = Effects::get(cr);
-    effects->panel(cr, r, *this);
+    effects->panel(cr, r, withOpacity());
     if (focus) {
         // The ring sits outside the widget, so focusing never shifts layout.
         Look ring;
         ring.line = 2;
         ring.edge = {83, 93, 218};
         ring.radius = radius + 3;
+        ring.opacity = opacity;
         effects->panel(cr, {r.x - 3, r.y - 3, r.width + 6, r.height + 6}, ring);
     }
 }
 Vec2 Look::label(cairo_t* cr, const std::string& s, Rect r) const {
+    Color ink = this->ink;
+    ink.a = Uint8(std::lround(ink.a * opacity));
     auto* layout = pango_cairo_create_layout(cr);
     auto* desc = pango_font_description_new();
     pango_font_description_set_family(desc, family.c_str());

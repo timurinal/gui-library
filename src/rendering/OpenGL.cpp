@@ -192,7 +192,7 @@ void uploadGL(const Framebuffer& frame, const std::function<void(std::span<std::
 void OpenGLSurface::State::present(const Effects& frame, cairo_surface_t* text) {
     DrawState restore;
     const int w = cairo_image_surface_get_width(text), h = cairo_image_surface_get_height(text);
-    for (auto* t : {&target, &scratch, &overlay})
+    for (auto* t : {&target, &scratch, &overlay, &blurred})
         t->resize(w, h);
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     glViewport(0, 0, w, h);
@@ -224,8 +224,8 @@ void OpenGLSurface::State::present(const Effects& frame, cairo_surface_t* text) 
                         data);
     };
     detail::compose(
-        frame, text, target.name, scratch.name, overlay.name, upload, begin, [] {}, draw,
-        [](const EffectCommand& c) { return c.glTexture; });
+        frame, text, target.name, scratch.name, overlay.name, blurred.name, upload, begin, [] {},
+        draw, [](const EffectCommand& c) { return c.glTexture; });
     // The compositor stores row zero at the bottom so Cairo uploads need no flip.
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
     glBlitFramebuffer(0, 0, w, h, 0, h, w, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);

@@ -571,7 +571,7 @@ bool label(std::string type, std::string text, Options o) {
         l.ink.a = Uint8(l.ink.a * 3 / 5);
         l.bg.a = Uint8(l.bg.a / 2);
         l.edge.a = Uint8(l.edge.a / 2);
-        l.shadow = {};
+        l.shadows.clear();
         l.focus = false;
     }
     auto size = l.label(frame.cr, text);
@@ -799,7 +799,7 @@ bool Clickable(std::string id, Options o, Content f) {
         l.ink.a = Uint8(l.ink.a * 3 / 5);
         l.bg.a = Uint8(l.bg.a / 2);
         l.edge.a = Uint8(l.edge.a / 2);
-        l.shadow = {};
+        l.shadows.clear();
         l.focus = false;
     }
     node.paint = [l, id, pad = o.padding, focusable = o.focusable,
@@ -832,7 +832,7 @@ bool Select(std::string& value, const std::vector<std::string>& items, Options o
         l.ink.a = Uint8(l.ink.a * 3 / 5);
         l.bg.a = Uint8(l.bg.a / 2);
         l.edge.a = Uint8(l.edge.a / 2);
-        l.shadow = {};
+        l.shadows.clear();
         l.focus = false;
     }
     std::string text = value + "  ⌄";

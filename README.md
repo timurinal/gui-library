@@ -344,10 +344,31 @@ window.update += [&] {
 The CSS subset supports widget types, a single class, IDs and button
 `:hover`, `:active` and `:focus` states. Rules apply in type, class, ID, inline
 and interaction order. Use hex RGB or RGBA, transparent, two-color
-linear-gradient, solid borders, corner radius, one outer box-shadow,
-backdrop-filter blur, font-family, numeric font-weight, font-size and
-text-align (left or center). Blur samples previously painted content
-inside the app. Sizes, padding and gaps are typed C++ layout options.
+linear-gradient, solid borders, corner radius, comma-separated outer
+box-shadows, backdrop-filter `blur()` and `saturate()`, `glass: liquid`,
+`opacity`, font-family, numeric font-weight, font-size and text-align (left or
+center). Blur samples previously painted content inside the app. Sizes,
+padding and gaps are typed C++ layout options.
+
+`box-shadow` accepts several layers, painted last to first, which gives the
+soft layered shadow of modern cards:
+
+```css
+.card { background:#fff; border-radius:18px;
+        box-shadow:0 1px 2px #1b243a08, 0 8px 24px #1b243a10, 0 24px 48px #1b243a0a }
+```
+
+Backdrop blur and glass run on the GPU in the compositor. `backdrop-filter`
+blurs and optionally saturates whatever was painted beneath the panel.
+`glass: liquid` adds Apple-style liquid glass on top: the blurred backdrop is
+refracted inward near the rounded rim, tinted by the panel background and lit
+by a directional specular rim highlight, with a soft inner shadow. It defaults
+to an 18px blur when no backdrop blur is given.
+
+```css
+.pill { background:#ffffff30; border:1px solid #ffffffb0; border-radius:46px;
+        backdrop-filter:blur(14px) saturate(1.6); glass: liquid }
+```
 
 ## Drawing
 

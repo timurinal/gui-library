@@ -233,7 +233,7 @@ Compositor::Compositor(SDL_GPUDevice* d) : device(d) {
     }
 }
 Compositor::~Compositor() {
-    for (auto* t : {target, scratch, overlay})
+    for (auto* t : {target, scratch, overlay, blurred})
         if (t)
             SDL_ReleaseGPUTexture(device, t);
     if (staging)
@@ -255,7 +255,7 @@ void Compositor::resize(Uint32 w, Uint32 h) {
     info.height = h;
     info.layer_count_or_depth = 1;
     info.num_levels = 1;
-    for (auto** t : {&target, &scratch, &overlay}) {
+    for (auto** t : {&target, &scratch, &overlay, &blurred}) {
         auto* next = check(SDL_CreateGPUTexture(device, &info));
         if (*t)
             SDL_ReleaseGPUTexture(device, *t);
@@ -325,7 +325,7 @@ void Compositor::present(SDL_Window* window, const Effects& frame, cairo_surface
         SDL_PushGPUFragmentUniformData(cmd, 0, &p, sizeof(p));
         SDL_DrawGPUPrimitives(pass, 6, 1, 0, 0);
     };
-    detail::compose(frame, text, target, scratch, overlay, upload, begin, end, draw,
+    detail::compose(frame, text, target, scratch, overlay, blurred, upload, begin, end, draw,
                     [](const EffectCommand& c) { return c.texture; });
     SDL_GPUBlitInfo blit{};
     auto& dst = blit.destination;
