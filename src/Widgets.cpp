@@ -20,6 +20,78 @@ struct Target {
     bool focusable = false;
     Rect clip; // canvas units; zero size means unclipped
 };
+struct AnimTrack {
+    std::uint32_t prop = 0;
+    float start = 0, duration = 0; // milliseconds
+    Easing easing;
+    Look from, to;
+};
+struct AnimState {
+    Look current, target;
+    std::vector<TransitionSpec> transitions;
+    std::vector<AnimTrack> tracks;
+    std::string animName;
+    double animStart = 0;
+    std::uint64_t seen = 0;
+};
+constexpr std::uint32_t kAnimProps[] = {MaskInk,   MaskBg,    MaskBorder, MaskRadius,
+                                        MaskShadow, MaskBlur, MaskGlass, MaskOpacity};
+constexpr std::uint32_t kAnimatableMask =
+    MaskInk | MaskBg | MaskBorder | MaskRadius | MaskShadow | MaskBlur | MaskGlass | MaskOpacity;
+const TransitionSpec* transitionFor(const std::vector<TransitionSpec>& specs, std::uint32_t prop) {
+    const char* name = prop == MaskInk      ? "color"
+                       : prop == MaskBg     ? "background"
+                       : prop == MaskBorder ? "border"
+                       : prop == MaskRadius ? "border-radius"
+                       : prop == MaskShadow ? "box-shadow"
+                       : prop == MaskBlur   ? "backdrop-filter"
+                       : prop == MaskGlass  ? "glass"
+                                            : "opacity";
+    for (const auto& spec : specs)
+        if (spec.property == "all" || spec.property == name)
+            return &spec;
+    return nullptr;
+}
+Look applyKeyframesTo(const Look& base, const std::vector<KeyframeStop>& stops, float pos,
+                      const Easing& easing) {
+    if (stops.empty())
+        return base;
+    std::uint32_t props = 0;
+    for (const auto& stop : stops)
+        props |= stop.look.setMask & kAnimatableMask;
+    Look result = base;
+    if (!props)
+        return result;
+    const KeyframeStop* a = &stops.front();
+    const KeyframeStop* b = &stops.front();
+    if (pos <= stops.front().offset)
+        a = b = &stops.front();
+    else if (pos >= stops.back().offset)
+        a = b = &stops.back();
+    else {
+        for (size_t i = 0; i + 1 < stops.size(); ++i)
+            if (pos >= stops[i].offset && pos <= stops[i + 1].offset) {
+                a = &stops[i];
+                b = &stops[i + 1];
+                break;
+            }
+    }
+    float span = b->offset - a->offset;
+    float t = span > 1e-6f ? (pos - a->offset) / span : 1.f;
+    float e = easing(t);
+    for (std::uint32_t prop : kAnimProps) {
+        if (!(props & prop))
+            continue;
+        Look va = base, vb = base;
+        if (a->look.setMask & prop)
+            copyLookProp(va, a->look, prop);
+        if (b->look.setMask & prop)
+            copyLookProp(vb, b->look, prop);
+        Look mixed = mixLookProp(va, vb, prop, e);
+        copyLookProp(result, mixed, prop);
+    }
+    return result;
+}
 struct View {
     Window window;
     std::optional<SDLGpuRenderer> gpu;
@@ -82,6 +154,100 @@ struct View {
     std::map<std::string, Rect> anchors; // last painted rect per Select id
     std::string chosenId;
     int chosenIndex = -1;
+    // Animations: frame clock, stylesheet keyframes and per-widget state.
+    double now = 0;
+    std::uint64_t frame = 0;
+    bool animating = false;
+    const Keyframes* keyframes = nullptr;
+    std::map<std::string, AnimState> anims;
+    Look animatedLook(const std::string& id, Look target) {
+        if (id.empty())
+            return target;
+        auto [it, inserted] = anims.try_emplace(id);
+        AnimState& st = it->second;
+        if (!inserted && st.seen + 1 < frame)
+            st.animName.clear(); // the widget was away; replay its entrance animations
+        st.seen = frame;
+        if (inserted) {
+            st.current = target;
+            st.target = target;
+            st.transitions = target.transitions;
+        } else {
+            for (std::uint32_t prop : kAnimProps) {
+                if (!lookDiffers(st.target, target, prop))
+                    continue;
+                const TransitionSpec* spec = transitionFor(target.transitions, prop);
+                if (spec && spec->duration > 0) {
+                    AnimTrack track;
+                    track.prop = prop;
+                    track.start = float(now) + spec->delay;
+                    track.duration = spec->duration;
+                    track.easing = spec->easing;
+                    track.from = st.current;
+                    track.to = target;
+                    std::erase_if(st.tracks, [&](const AnimTrack& t) { return t.prop == prop; });
+                    st.tracks.push_back(std::move(track));
+                } else {
+                    std::erase_if(st.tracks, [&](const AnimTrack& t) { return t.prop == prop; });
+                    copyLookProp(st.current, target, prop);
+                }
+            }
+            st.transitions = target.transitions;
+            st.target = target;
+        }
+        for (auto& track : st.tracks) {
+            float p = track.duration > 0
+                          ? std::clamp((float(now) - track.start) / track.duration, 0.f, 1.f)
+                          : 1.f;
+            float e = track.easing(p);
+            Look mixed = mixLookProp(track.from, track.to, track.prop, e);
+            copyLookProp(st.current, mixed, track.prop);
+        }
+        if (!st.tracks.empty()) {
+            animating = true;
+            std::erase_if(st.tracks, [&](const AnimTrack& t) {
+                return float(now) - t.start >= t.duration;
+            });
+        }
+        Look result = target;
+        for (std::uint32_t prop : kAnimProps)
+            copyLookProp(result, st.current, prop);
+        if (target.animation.set && keyframes) {
+            auto set = keyframes->sets.find(target.animation.name);
+            if (set != keyframes->sets.end() && !set->second.empty()) {
+                const auto& spec = target.animation;
+                if (st.animName != spec.name) {
+                    st.animName = spec.name;
+                    st.animStart = now + spec.delay;
+                }
+                double duration = std::max(1.0, double(spec.duration));
+                int iterations = spec.iterations < 0 ? 0 : std::max(1, spec.iterations);
+                double elapsed = now - st.animStart;
+                double total = spec.iterations < 0 ? std::numeric_limits<double>::infinity()
+                                                   : duration * iterations;
+                bool running = elapsed < total;
+                if (running)
+                    animating = true;
+                if (elapsed < 0) {
+                    if (spec.forwards)
+                        result = applyKeyframesTo(result, set->second, 0.f, spec.easing);
+                } else if (running || spec.forwards) {
+                    double cycle = std::floor(elapsed / duration);
+                    float local = float((elapsed - cycle * duration) / duration);
+                    if (spec.iterations >= 0 && cycle >= iterations) {
+                        local = 1.f;
+                        cycle = iterations - 1;
+                    }
+                    bool reverse = spec.alternate && (std::int64_t(cycle) % 2 != 0);
+                    float pos = reverse ? 1.f - local : local;
+                    result = applyKeyframesTo(result, set->second, pos, spec.easing);
+                }
+            }
+        } else {
+            st.animName.clear();
+        }
+        return result;
+    }
     // Callbacks posted from any thread; run on the UI thread at the top of the loop.
     std::mutex postLock;
     std::vector<std::function<void()>> posted;
@@ -550,7 +716,9 @@ void group(bool row, Options o, Content f) {
     auto& frame = *current;
     Style s{o.width, o.height, o.padding, o.gap};
     Layout node = row ? gui::Row(s, {}) : gui::Column(s, {});
-    auto l = style(row ? "Row" : "Column", o);
+    auto l = style(row ? "Row" : "Column", o, o.id);
+    if (!o.id.empty())
+        l = frame.view.animatedLook(o.id, l);
     node.paint = [l, p = o.padding](Canvas c) {
         ScopedPaint paint(current->cr, c);
         l.panel(current->cr, bounds(c, p));
@@ -563,9 +731,10 @@ void group(bool row, Options o, Content f) {
 bool label(std::string type, std::string text, Options o) {
     auto& frame = *current;
     bool button = type == "Button";
-    std::string id =
-        button ? (o.id.empty() ? text + "##" + std::to_string(frame.next++) : o.id) : "";
+    std::string id = o.id.empty() ? (button ? text : type) + "##" + std::to_string(frame.next++)
+                                  : o.id;
     auto l = style(type, o, id);
+    l = frame.view.animatedLook(id, l);
     l.wrap = o.wrap;
     if (button && o.disabled) {
         l.ink.a = Uint8(l.ink.a * 3 / 5);
@@ -608,8 +777,12 @@ bool label(std::string type, std::string text, Options o) {
     }
     return false;
 }
-void render(View& view, const std::string& sheet) {
+void render(View& view, const std::string& sheet, const Keyframes* keyframes) {
     view.dirty = false;
+    view.now = double(SDL_GetTicksNS()) / 1e6;
+    view.animating = false;
+    view.keyframes = keyframes;
+    ++view.frame;
     view.window.beginFrame(view.context);
     auto canvas = view.context.automatic();
     int w = std::lround(canvas.size.x * canvas.scale),
@@ -740,6 +913,10 @@ void render(View& view, const std::string& sheet) {
         view.drop.clear();
         view.dirty = true;
     }
+    if (view.frame % 300 == 0)
+        std::erase_if(view.anims, [&](auto& entry) { return view.frame - entry.second.seen > 300; });
+    if (view.animating)
+        view.dirty = true; // keep frames coming while something is moving
     view.justPressed.clear();
     view.justReleased.clear();
     view.middle.clear();
@@ -795,6 +972,7 @@ bool Clickable(std::string id, Options o, Content f) {
                                     .gap = o.gap, .maxWidth = o.maxWidth},
                               {});
     auto l = style("Button", o, id);
+    l = frame.view.animatedLook(id, l);
     if (o.disabled) {
         l.ink.a = Uint8(l.ink.a * 3 / 5);
         l.bg.a = Uint8(l.bg.a / 2);
@@ -828,6 +1006,7 @@ bool Select(std::string& value, const std::vector<std::string>& items, Options o
     std::string id = o.id.empty() ? "select" + std::to_string(frame.next++) : o.id;
     o.id = id;
     auto l = style("Button", o, id);
+    l = frame.view.animatedLook(id, l);
     if (o.disabled) {
         l.ink.a = Uint8(l.ink.a * 3 / 5);
         l.bg.a = Uint8(l.bg.a / 2);
@@ -890,6 +1069,7 @@ AppWindow App::createWindow(const char* title, WindowOptions o) {
     return {v.update, v.afterDraw, v.titleBar, v};
 }
 void App::setStyleSheet(std::string css) {
+    keyframes_ = std::make_shared<Keyframes>(parseKeyframes(css));
     sheet_ = std::move(css);
     for (auto& v : windows_)
         v->dirty = true;
@@ -1250,6 +1430,7 @@ bool field(std::string& text, std::string hint, Options o, bool multi, EditorOpt
     Options styled = o;
     styled.id = id;
     Look l = style(multi ? "TextEditor" : "SearchBox", styled, id);
+    l = v.animatedLook(id, l);
     if (multi && props.fontSize > 0)
         l.font = props.fontSize;
     current->parent->children.push_back(Box({multi ? Fill() : o.width, multi ? Fill() : o.height},
@@ -1296,7 +1477,7 @@ int App::run() {
                 continue;
             open = true;
             if (v.dirty)
-                render(v, sheet_);
+                render(v, sheet_, keyframes_.get());
             pending |= v.dirty || v.closed;
         }
         if (!open)

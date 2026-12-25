@@ -137,6 +137,45 @@ Both fields use their computed id (`id` for `TextEditor`, `options.id` or
 `:focus` rule suppresses the default focus ring, so a composer can show only
 its caret.
 
+### Animations, transitions and keyframes
+
+Stylesheet rules can declare CSS-style `transition`s for changes between states
+(hover, active, focus, class changes, disabled, …). Supported animatable
+properties are `color`, `background`, `border`, `border-radius`, `box-shadow`
+(each shadow layer), `backdrop-filter`, `glass` and `opacity`. Transitions use
+the declarations of the style being moved to. Easing names are `linear`,
+`ease`, `ease-in`, `ease-out`, `ease-in-out` and `cubic-bezier(x1,y1,x2,y2)`;
+times accept `ms` or `s`.
+
+```css
+.card { background:#fff; box-shadow:0 1px 2px #1b243a08, 0 8px 24px #1b243a10;
+        transition: box-shadow 220ms ease, background 160ms ease }
+.card:hover { background:#fdfdff; box-shadow:0 2px 4px #1b243a0a, 0 16px 36px #1b243a1a }
+```
+
+`@keyframes` define named animation sequences. Stops are `from`/`to` or
+percentages, with the same style declarations, and `animation` is the
+shorthand `name duration easing delay iteration-count direction fill-mode`.
+Iteration count may be a number or `infinite`; direction may be `alternate`;
+fill mode `forwards` or `both` keeps the last frame.
+
+```css
+@keyframes pulse {
+    from { background:#2563eb }
+    50%  { background:#60a5fa }
+    to   { background:#2563eb }
+}
+.typing { animation: pulse 1.1s ease-in-out infinite }
+```
+
+Transitions and keyframes are tracked per widget id. Buttons, labels and
+selects get a generated id from their text or order; give `Options::id` to
+widgets that are reordered or animated as a group (`Clickable`, `Row`,
+`Column`). While any transition or keyframe is running, the library requests
+frames itself (synced to the compositor) and returns to sleeping for events
+when everything settles. An infinite animation keeps rendering until the
+widgets using it stop being drawn.
+
 ### Scrolling, lists and wrapping
 
 `Text` and `Heading` wrap when `.wrap = true` is set and report the height

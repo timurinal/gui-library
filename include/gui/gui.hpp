@@ -4,6 +4,7 @@
 #include <gui/Gui.h>
 #include <format>
 #include <limits>
+#include <memory>
 #include <string>
 #include <optional>
 #include <string_view>
@@ -46,6 +47,7 @@ struct Menu {
     std::vector<Action> actions;
 };
 struct View;
+struct Keyframes;
 struct AppWindow {
     Update& update;
     Update& afterDraw;
@@ -71,6 +73,7 @@ class App {
     Application platform_;
     std::vector<std::unique_ptr<View>> windows_;
     std::string sheet_;
+    std::shared_ptr<const Keyframes> keyframes_;
 
   public:
     App();

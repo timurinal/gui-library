@@ -3,6 +3,7 @@
 #include <cmath>
 #include <sstream>
 #include <charconv>
+#include <cctype>
 
 namespace gui {
 void source(cairo_t* cr, Color c) {
@@ -52,7 +53,319 @@ std::vector<std::string> commas(const std::string& s) {
     parts.push_back(trim(s.substr(start)));
     return parts;
 }
+float bezierAxis(float t, float a, float b) {
+    float mt = 1 - t;
+    return 3 * mt * mt * t * a + 3 * mt * t * t * b + t * t * t;
+}
+float bezierSlope(float t, float a, float b) {
+    float mt = 1 - t;
+    return 3 * mt * mt * a + 6 * mt * t * (b - a) + 3 * t * t * (1 - b);
+}
+float cubicBezier(float progress, float x1, float y1, float x2, float y2) {
+    progress = std::clamp(progress, 0.f, 1.f);
+    if (progress <= 0)
+        return 0;
+    if (progress >= 1)
+        return 1;
+    float t = progress;
+    for (int i = 0; i < 8; ++i) {
+        float x = bezierAxis(t, x1, x2) - progress;
+        if (std::abs(x) < 1e-5f)
+            break;
+        float d = bezierSlope(t, x1, x2);
+        if (std::abs(d) < 1e-6f)
+            break;
+        t = std::clamp(t - x / d, 0.f, 1.f);
+    }
+    return std::clamp(bezierAxis(t, y1, y2), 0.f, 1.f);
+}
+bool isTime(const std::string& s, float& ms) {
+    try {
+        if (s.size() > 2 && s.ends_with("ms")) {
+            ms = std::stof(s.substr(0, s.size() - 2));
+            return true;
+        }
+        if (s.size() > 1 && s.ends_with("s")) {
+            ms = std::stof(s.substr(0, s.size() - 1)) * 1000.f;
+            return true;
+        }
+    } catch (const std::exception&) {
+    }
+    return false;
+}
+bool parseEasing(const std::string& s, Easing& e) {
+    if (s == "linear")
+        e.kind = Easing::Linear;
+    else if (s == "ease")
+        e.kind = Easing::Ease;
+    else if (s == "ease-in")
+        e.kind = Easing::EaseIn;
+    else if (s == "ease-out")
+        e.kind = Easing::EaseOut;
+    else if (s == "ease-in-out")
+        e.kind = Easing::EaseInOut;
+    else if (s.starts_with("cubic-bezier(") && s.ends_with(")")) {
+        std::string inner = s.substr(13, s.size() - 14);
+        std::vector<float> nums;
+        for (auto& part : [&] {
+                 std::vector<std::string> parts;
+                 std::string cur;
+                 for (char ch : inner) {
+                     if (ch == ',') {
+                         parts.push_back(trim(cur));
+                         cur.clear();
+                     } else
+                         cur += ch;
+                 }
+                 parts.push_back(trim(cur));
+                 return parts;
+             }())
+            nums.push_back(std::stof(part));
+        if (nums.size() != 4)
+            return false;
+        e.kind = Easing::Bezier;
+        e.x1 = nums[0];
+        e.y1 = nums[1];
+        e.x2 = nums[2];
+        e.y2 = nums[3];
+    } else
+        return false;
+    return true;
+}
+std::vector<std::string> words(const std::string& s) {
+    std::vector<std::string> out;
+    std::string cur;
+    int depth = 0;
+    for (char ch : s) {
+        if (ch == '(')
+            ++depth;
+        else if (ch == ')')
+            --depth;
+        if (std::isspace(static_cast<unsigned char>(ch)) && depth == 0) {
+            if (!cur.empty()) {
+                out.push_back(cur);
+                cur.clear();
+            }
+        } else
+            cur += ch;
+    }
+    if (!cur.empty())
+        out.push_back(cur);
+    return out;
+}
+bool sameColor(Color a, Color b) {
+    return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+}
+Color mixColor(Color a, Color b, float t) {
+    auto mix = [&](Uint8 x, Uint8 y) {
+        return Uint8(std::lround(x + (y - x) * t));
+    };
+    return {mix(a.r, b.r), mix(a.g, b.g), mix(a.b, b.b), mix(a.a, b.a)};
+}
+float mixFloat(float a, float b, float t) { return a + (b - a) * t; }
 } // namespace
+float Easing::operator()(float t) const {
+    switch (kind) {
+    case Linear:
+        return std::clamp(t, 0.f, 1.f);
+    case Ease:
+        return cubicBezier(t, .25f, .1f, .25f, 1.f);
+    case EaseIn:
+        return cubicBezier(t, .42f, 0.f, 1.f, 1.f);
+    case EaseOut:
+        return cubicBezier(t, 0.f, 0.f, .58f, 1.f);
+    case EaseInOut:
+        return cubicBezier(t, .42f, 0.f, .58f, 1.f);
+    case Bezier:
+        return cubicBezier(t, x1, y1, x2, y2);
+    }
+    return t;
+}
+bool lookDiffers(const Look& a, const Look& b, std::uint32_t prop) {
+    switch (prop) {
+    case MaskInk:
+        return !sameColor(a.ink, b.ink);
+    case MaskBg:
+        return !sameColor(a.bg, b.bg) || a.gradient.has_value() != b.gradient.has_value() ||
+               (a.gradient && !sameColor(*a.gradient, *b.gradient));
+    case MaskBorder:
+        return a.line != b.line || !sameColor(a.edge, b.edge);
+    case MaskRadius:
+        return a.radius != b.radius;
+    case MaskShadow:
+        return a.shadows != b.shadows;
+    case MaskBlur:
+        return a.blur != b.blur || a.saturation != b.saturation;
+    case MaskGlass:
+        return a.glass != b.glass;
+    case MaskOpacity:
+        return a.opacity != b.opacity;
+    default:
+        return false;
+    }
+}
+void copyLookProp(Look& dst, const Look& src, std::uint32_t prop) {
+    switch (prop) {
+    case MaskInk:
+        dst.ink = src.ink;
+        break;
+    case MaskBg:
+        dst.bg = src.bg;
+        dst.gradient = src.gradient;
+        break;
+    case MaskBorder:
+        dst.line = src.line;
+        dst.edge = src.edge;
+        break;
+    case MaskRadius:
+        dst.radius = src.radius;
+        break;
+    case MaskShadow:
+        dst.shadows = src.shadows;
+        break;
+    case MaskBlur:
+        dst.blur = src.blur;
+        dst.saturation = src.saturation;
+        break;
+    case MaskGlass:
+        dst.glass = src.glass;
+        break;
+    case MaskOpacity:
+        dst.opacity = src.opacity;
+        break;
+    default:
+        break;
+    }
+}
+Look mixLookProp(const Look& a, const Look& b, std::uint32_t prop, float t) {
+    Look r = b;
+    switch (prop) {
+    case MaskInk:
+        r.ink = mixColor(a.ink, b.ink, t);
+        break;
+    case MaskBg: {
+        r.bg = mixColor(a.bg, b.bg, t);
+        if (a.gradient || b.gradient) {
+            Color ga = a.gradient.value_or(a.bg), gb = b.gradient.value_or(b.bg);
+            r.gradient = mixColor(ga, gb, t);
+        } else
+            r.gradient.reset();
+        break;
+    }
+    case MaskBorder:
+        r.line = mixFloat(a.line, b.line, t);
+        r.edge = mixColor(a.edge, b.edge, t);
+        break;
+    case MaskRadius:
+        r.radius = mixFloat(a.radius, b.radius, t);
+        break;
+    case MaskShadow: {
+        size_t n = std::max(a.shadows.size(), b.shadows.size());
+        r.shadows.clear();
+        r.shadows.reserve(n);
+        for (size_t i = 0; i < n; ++i) {
+            Shadow sa = i < a.shadows.size() ? a.shadows[i] : Shadow{};
+            Shadow sb = i < b.shadows.size() ? b.shadows[i] : Shadow{};
+            r.shadows.push_back({mixFloat(sa.dx, sb.dx, t), mixFloat(sa.dy, sb.dy, t),
+                                 mixFloat(sa.softness, sb.softness, t),
+                                 mixColor(sa.color, sb.color, t)});
+        }
+        break;
+    }
+    case MaskBlur:
+        r.blur = mixFloat(a.blur, b.blur, t);
+        r.saturation = mixFloat(a.saturation, b.saturation, t);
+        break;
+    case MaskGlass:
+        r.glass = mixFloat(a.glass, b.glass, t);
+        break;
+    case MaskOpacity:
+        r.opacity = mixFloat(a.opacity, b.opacity, t);
+        break;
+    default:
+        break;
+    }
+    return r;
+}
+Keyframes parseKeyframes(std::string& sheet) {
+    Keyframes sets;
+    std::string out;
+    out.reserve(sheet.size());
+    size_t i = 0;
+    while (i < sheet.size()) {
+        auto at = sheet.find("@keyframes", i);
+        if (at == sheet.npos) {
+            out += sheet.substr(i);
+            break;
+        }
+        out += sheet.substr(i, at - i);
+        size_t p = at + 10;
+        while (p < sheet.size() && std::isspace(static_cast<unsigned char>(sheet[p])))
+            ++p;
+        size_t nameStart = p;
+        while (p < sheet.size() && (std::isalnum(static_cast<unsigned char>(sheet[p])) ||
+                                    sheet[p] == '-' || sheet[p] == '_'))
+            ++p;
+        std::string name = sheet.substr(nameStart, p - nameStart);
+        while (p < sheet.size() && sheet[p] != '{')
+            ++p;
+        if (p >= sheet.size() || name.empty()) {
+            out += sheet.substr(at);
+            break;
+        }
+        ++p;
+        std::vector<KeyframeStop> stops;
+        while (p < sheet.size()) {
+            while (p < sheet.size() && std::isspace(static_cast<unsigned char>(sheet[p])))
+                ++p;
+            if (p < sheet.size() && sheet[p] == '}') {
+                ++p;
+                break;
+            }
+            size_t selStart = p;
+            while (p < sheet.size() && sheet[p] != '{' && sheet[p] != '}')
+                ++p;
+            if (p >= sheet.size() || sheet[p] != '{')
+                break;
+            std::string sel = trim(sheet.substr(selStart, p - selStart));
+            size_t declStart = p + 1;
+            auto close = sheet.find('}', declStart);
+            if (close == sheet.npos) {
+                p = sheet.size();
+                break;
+            }
+            std::string decls = sheet.substr(declStart, close - declStart);
+            p = close + 1;
+            Look look;
+            look.apply(decls);
+            for (auto& off : commas(sel)) {
+                float offset = 0;
+                if (off == "from")
+                    offset = 0;
+                else if (off == "to")
+                    offset = 1;
+                else if (off.ends_with("%")) {
+                    try {
+                        offset = std::stof(off.substr(0, off.size() - 1)) / 100.f;
+                    } catch (const std::exception&) {
+                        continue;
+                    }
+                } else
+                    continue;
+                stops.push_back({std::clamp(offset, 0.f, 1.f), look});
+            }
+        }
+        std::stable_sort(stops.begin(), stops.end(),
+                         [](const KeyframeStop& a, const KeyframeStop& b) {
+                             return a.offset < b.offset;
+                         });
+        sets.sets[name] = std::move(stops);
+        out += ' ';
+        i = p;
+    }
+    sheet = std::move(out);
+    return sets;
+}
 void Look::apply(std::string declarations) {
     std::istringstream rules(declarations);
     for (std::string rule; std::getline(rules, rule, ';');) {
@@ -139,6 +452,62 @@ void Look::apply(std::string declarations) {
         } else if (key == "opacity") {
             opacity = std::clamp(std::stof(v), 0.f, 1.f);
             setMask |= MaskOpacity;
+        } else if (key == "transition") {
+            transitions.clear();
+            for (auto& part : commas(v)) {
+                auto t = words(part);
+                if (t.empty())
+                    continue;
+                TransitionSpec spec;
+                spec.property = t[0];
+                int times = 0;
+                for (size_t j = 1; j < t.size(); ++j) {
+                    float ms = 0;
+                    if (isTime(t[j], ms)) {
+                        if (times++ == 0)
+                            spec.duration = ms;
+                        else
+                            spec.delay = ms;
+                    } else
+                        parseEasing(t[j], spec.easing);
+                }
+                transitions.push_back(std::move(spec));
+            }
+        } else if (key == "animation") {
+            animation = AnimationSpec{};
+            if (v != "none") {
+                AnimationSpec spec;
+                spec.set = true;
+                int times = 0;
+                bool haveName = false;
+                for (auto& word : words(v)) {
+                    float ms = 0;
+                    Easing easing;
+                    if (isTime(word, ms)) {
+                        if (times++ == 0)
+                            spec.duration = ms;
+                        else
+                            spec.delay = ms;
+                    } else if (word == "infinite")
+                        spec.iterations = -1;
+                    else if (word == "alternate" || word == "alternate-reverse")
+                        spec.alternate = true;
+                    else if (word == "forwards" || word == "both")
+                        spec.forwards = true;
+                    else if (word == "normal" || word == "reverse" || word == "none" ||
+                             word == "backwards")
+                        continue;
+                    else if (parseEasing(word, easing))
+                        spec.easing = easing;
+                    else if (!haveName) {
+                        spec.name = word;
+                        haveName = true;
+                    } else if (!word.empty() && std::isdigit(static_cast<unsigned char>(word[0])))
+                        spec.iterations = std::max(1, std::stoi(word));
+                }
+                if (haveName)
+                    animation = spec;
+            }
         } else
             throw std::invalid_argument("Unknown style: " + rule);
     }

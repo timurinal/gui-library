@@ -2,13 +2,37 @@
 #include <gui/gui.hpp>
 #include <pango/pangocairo.h>
 #include <cstdint>
+#include <map>
 
 namespace gui {
 struct Shadow {
     float dx = 0, dy = 0, softness = 0;
     Color color{};
-    bool operator==(const Shadow&) const = default;
+    bool operator==(const Shadow& o) const {
+        return dx == o.dx && dy == o.dy && softness == o.softness && color.r == o.color.r &&
+               color.g == o.color.g && color.b == o.color.b && color.a == o.color.a;
+    }
 };
+struct Easing {
+    enum Kind { Linear, Ease, EaseIn, EaseOut, EaseInOut, Bezier } kind = Ease;
+    float x1 = 0.25f, y1 = 0.1f, x2 = 0.25f, y2 = 1.f;
+    float operator()(float t) const;
+};
+struct TransitionSpec {
+    std::string property; // "all" or a CSS property name
+    float duration = 0, delay = 0; // milliseconds
+    Easing easing;
+};
+struct AnimationSpec {
+    bool set = false;
+    std::string name;
+    float duration = 0, delay = 0; // milliseconds
+    Easing easing;
+    int iterations = 1; // -1 repeats forever
+    bool alternate = false;
+    bool forwards = false;
+};
+
 // Bitmask of properties set by Look::apply, for keyframes and transitions.
 enum LookMask : std::uint32_t {
     MaskInk = 1 << 0,
@@ -33,6 +57,8 @@ struct Look {
     bool center = false, focus = false; // focus draws the default keyboard focus ring
     bool wrap = false;
     std::uint32_t setMask = 0;
+    std::vector<TransitionSpec> transitions;
+    AnimationSpec animation;
     void apply(std::string declarations);
     void panel(cairo_t*, Rect) const;
     Vec2 label(cairo_t*, const std::string&, Rect bounds = {}) const;
@@ -40,5 +66,19 @@ struct Look {
     Look withOpacity() const;
     bool hasShadow() const;
 };
+struct KeyframeStop {
+    float offset = 0;
+    Look look;
+};
 void source(cairo_t*, Color);
+// Interpolates between two looks for one animatable property bit (LookMask).
+bool lookDiffers(const Look& a, const Look& b, std::uint32_t prop);
+void copyLookProp(Look& dst, const Look& src, std::uint32_t prop);
+Look mixLookProp(const Look& a, const Look& b, std::uint32_t prop, float t);
+// Named @keyframes blocks, each sorted by offset.
+struct Keyframes {
+    std::map<std::string, std::vector<KeyframeStop>> sets;
+};
+// Removes @keyframes blocks from a stylesheet and returns them.
+Keyframes parseKeyframes(std::string& sheet);
 } // namespace gui
