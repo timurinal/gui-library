@@ -11,7 +11,9 @@ Layout Column(Style style, std::vector<Layout> children) {
     return {Layout::Axis::Vertical, style, std::move(children)};
 }
 Layout Box(Style style, Vec2 intrinsic, std::function<void(Canvas)> paint) {
-    return {Layout::Axis::Horizontal, style, {}, intrinsic, std::move(paint)};
+    Layout box{Layout::Axis::Horizontal, style, {}, intrinsic, std::move(paint)};
+    box.content = intrinsic;
+    return box;
 }
 
 namespace {
@@ -43,7 +45,7 @@ void measure(Layout& node, float available) {
         return s.maxWidth > 0 ? std::min(value, s.maxWidth) : value;
     };
     if (node.children.empty()) {
-        Vec2 natural = node.reflow ? node.reflow(-1) : node.intrinsic;
+        Vec2 natural = node.reflow ? node.reflow(-1) : node.content;
         float naturalWidth = capped(full(s.width, natural.x));
         float width = s.width.mode == Size::Mode::Fixed
                           ? s.width.value

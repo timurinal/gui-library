@@ -64,4 +64,14 @@ int main() {
     fitLeaf.reflow = [](float width) { return width < 0 ? Vec2{200, 10} : Vec2{width, 30}; };
     auto fitCap = ctx.automatic().measure(fitLeaf);
     require(fitCap.x == 60 && fitCap.y == 30);
+    // Measuring twice must not accumulate padding on leaf boxes.
+    auto padded = [] {
+        return Column({.width = Size::Fit(), .height = Size::Fit()},
+                      {Box({.width = Size::Fit(), .height = Size::Fixed(34), .padding = 6},
+                           {99, 18})});
+    };
+    Layout paddedTree = padded();
+    auto once = ctx.automatic().measure(paddedTree, -1);
+    auto twice = ctx.automatic().measure(paddedTree, -1);
+    require(once.x == 111 && once.y == 34 && twice.x == 111 && twice.y == 34);
 }

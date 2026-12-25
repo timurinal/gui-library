@@ -35,8 +35,10 @@ struct Layout {
     std::function<void(size_t, Rect)> placed{};
     // Leaf content whose height depends on its width, such as wrapped text.
     // Receives the content width in units, or a negative width to measure
-    // unconstrained. Returns the content size. Intrinsic is used otherwise.
+    // unconstrained. Returns the content size. Content is used otherwise.
     std::function<Vec2(float)> reflow{};
+    // Leaf natural content size, without padding. Kept so measuring is idempotent.
+    Vec2 content{};
 };
 
 Layout Row(Style style, std::vector<Layout> children);

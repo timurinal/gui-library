@@ -802,10 +802,11 @@ bool Clickable(std::string id, Options o, Content f) {
         l.shadow = {};
         l.focus = false;
     }
-    node.paint = [l, id, focusable = o.focusable, disabled = o.disabled](Canvas c) {
+    node.paint = [l, id, pad = o.padding, focusable = o.focusable,
+                  disabled = o.disabled](Canvas c) {
         auto& v = current->view;
         ScopedPaint paint(current->cr, c);
-        Rect r = bounds(c);
+        Rect r = bounds(c, pad);
         l.panel(current->cr, r);
         if (!disabled)
             v.targets.push_back({id, r, focusable, clipUnit(c)});
