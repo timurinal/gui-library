@@ -13,12 +13,17 @@ namespace gui {
 enum class Theme { Light, Dark, Glass, Soft, Brutalist };
 std::string_view StyleSheet(Theme theme);
 enum class DecorationMode { Automatic, ServerSideDecorations, ClientSideDecorations, Borderless };
+// Swapchain presentation. Vsync syncs frames to the display refresh rate;
+// Mailbox replaces the pending frame without tearing for lower latency;
+// Immediate presents as fast as frames are drawn and may tear.
+enum class PresentMode { Vsync, Mailbox, Immediate };
 struct WindowOptions {
     int width = 640, height = 480, minWidth = 280, minHeight = 200;
     bool resizable = true;
     DecorationMode decorations = DecorationMode::Automatic;
     SDL_Window* utilityParent = nullptr;
     OpenGLSurface* openGL = nullptr;
+    PresentMode presentMode = PresentMode::Vsync;
 };
 struct Options {
     Size width = Size::Fit(), height = Size::Fit();
@@ -50,6 +55,7 @@ struct Menu {
 };
 struct View;
 struct Keyframes;
+struct StyleSheetData;
 struct AppWindow {
     Update& update;
     Update& afterDraw;
@@ -74,8 +80,7 @@ struct AppWindow {
 class App {
     Application platform_;
     std::vector<std::unique_ptr<View>> windows_;
-    std::string sheet_;
-    std::shared_ptr<const Keyframes> keyframes_;
+    std::shared_ptr<const StyleSheetData> sheetData_;
 
   public:
     App();

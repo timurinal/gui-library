@@ -432,6 +432,27 @@ to an 18px blur when no backdrop blur is given.
         backdrop-filter:blur(14px) saturate(1.6); glass: liquid }
 ```
 
+### Performance and frame pacing
+
+The high-level widgets compile the stylesheet once when it is set instead of
+parsing it per widget, cache shaped Pango layouts and text measurements across
+frames, skip redundant layout measure passes, and only build list rows near
+the viewport. Animations automatically request frames only while something is
+moving; idle windows sleep until input or the half-second desktop refresh.
+
+`WindowOptions::presentMode` chooses how finished frames reach the display:
+
+- `PresentMode::Vsync` (default) syncs to the display refresh rate — 60, 120,
+  144 Hz or whatever the monitor runs at — with no fixed FPS cap in the loop.
+- `PresentMode::Mailbox` replaces the pending frame without tearing for lower
+  latency when a frame is slightly late.
+- `PresentMode::Immediate` presents as fast as frames are drawn (may tear).
+
+Unsupported modes fall back to Vsync. Re-creating a hidden window's swapchain
+keeps the chosen mode. With the default widgets and a typical chat screen,
+rendering and presenting a frame costs a few milliseconds of CPU time, leaving
+headroom for high-refresh displays and for a busy GPU.
+
 ## Drawing
 
 ```cpp

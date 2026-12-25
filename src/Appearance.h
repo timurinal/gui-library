@@ -43,6 +43,12 @@ enum LookMask : std::uint32_t {
     MaskBlur = 1 << 5,
     MaskGlass = 1 << 6,
     MaskOpacity = 1 << 7,
+    MaskFont = 1 << 8,
+    MaskWeight = 1 << 9,
+    MaskFamily = 1 << 10,
+    MaskCenter = 1 << 11,
+    MaskTransitions = 1 << 12,
+    MaskAnimation = 1 << 13,
 };
 struct Look {
     Color ink{26, 30, 40}, bg{0, 0, 0, 0}, edge{0, 0, 0, 0};
@@ -81,4 +87,18 @@ struct Keyframes {
 };
 // Removes @keyframes blocks from a stylesheet and returns them.
 Keyframes parseKeyframes(std::string& sheet);
+// Applies every declaration recorded in src onto dst.
+void mergeLook(Look& dst, const Look& src);
+// A stylesheet parsed once into rules bucketed by widget type, class and id.
+// State rules (:hover, :active, :focus) are kept separately per bucket.
+struct StyleSheetData {
+    struct StateRule {
+        Look look;
+        bool hover = false, active = false, focus = false;
+    };
+    Keyframes keyframes;
+    std::map<std::string, std::vector<Look>> typeRules, classRules, idRules;
+    std::map<std::string, std::vector<StateRule>> typeStates, classStates, idStates;
+};
+std::shared_ptr<const StyleSheetData> compileStyleSheet(std::string sheet);
 } // namespace gui

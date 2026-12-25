@@ -32,8 +32,8 @@ float weight(const Layout& child, bool row) {
 // given, so containers get the height the wrapped content really needs.
 void measure(Layout& node, float available) {
     const auto& s = node.style;
-    for (float v : {s.width.value, s.height.value, s.padding, s.gap, s.maxWidth,
-                    node.intrinsic.x, node.intrinsic.y})
+    for (float v :
+         {s.width.value, s.height.value, s.padding, s.gap, s.maxWidth, node.intrinsic.x, node.intrinsic.y})
         if (!std::isfinite(v) || v < 0)
             throw std::invalid_argument("Invalid layout dimension");
     const bool row = node.axis == Layout::Axis::Horizontal;
@@ -56,45 +56,70 @@ void measure(Layout& node, float available) {
         node.intrinsic = {width, full(s.height, contentHeight)};
         return;
     }
-    // Natural size first: a Fit parent, or one with no width to hand down,
-    // lays children out at their own natural sizes.
-    float sum = gaps(node), cross = 0;
-    for (auto& child : node.children) {
-        measure(child, -1);
-        sum += row ? child.intrinsic.x : child.intrinsic.y;
-        cross = std::max(cross, row ? child.intrinsic.y : child.intrinsic.x);
+    // The natural pass is only needed when the width is not yet known, or (for
+    // rows) to find the natural widths of Fit children that take part in the
+    // remaining-space split.
+    const bool knownWidth =
+        s.width.mode == Size::Mode::Fixed || (s.width.mode == Size::Mode::Fill && available >= 0);
+    const bool needNatural = !knownWidth;
+    float naturalWidth = 0;
+    if (needNatural) {
+        float sum = gaps(node), cross = 0;
+        for (auto& child : node.children) {
+            measure(child, -1);
+            sum += row ? child.intrinsic.x : child.intrinsic.y;
+            cross = std::max(cross, row ? child.intrinsic.y : child.intrinsic.x);
+        }
+        naturalWidth = capped((row ? sum : cross) + 2 * padding);
     }
-    float naturalWidth = capped((row ? sum : cross) + 2 * padding);
     float width = s.width.mode == Size::Mode::Fixed
                       ? s.width.value
-                      : s.width.mode == Size::Mode::Fill && available >= 0 ? capped(available)
-                                                                           : naturalWidth;
+                  : s.width.mode == Size::Mode::Fill && available >= 0 ? capped(available)
+                                                                       : naturalWidth;
     float contentWidth = std::max(0.f, width - 2 * padding);
     float contentHeight = 0;
     if (row) {
+        if (!needNatural) {
+            // Only Fit children need their natural width to compute the split.
+            for (auto& child : node.children)
+                if (child.style.width.mode == Size::Mode::Fit)
+                    measure(child, -1);
+        }
         float remaining = contentWidth - gaps(node), fills = 0;
         for (auto& child : node.children) {
-            if (child.style.width.mode == Size::Mode::Fill)
+            const auto& w = child.style.width;
+            if (w.mode == Size::Mode::Fill)
                 fills += weight(child, row);
+            else if (w.mode == Size::Mode::Fixed)
+                remaining -= w.value;
             else
                 remaining -= child.intrinsic.x;
         }
+        const float share = fills ? std::max(0.f, remaining) / fills : 0;
+        auto measured = [&](const Layout& child) {
+            const auto& w = child.style.width;
+            return needNatural || w.mode != Size::Mode::Fixed;
+        };
         for (auto& child : node.children) {
-            float childWidth =
-                child.style.width.mode == Size::Mode::Fill
-                    ? (fills ? std::max(0.f, remaining) * weight(child, row) / fills : 0.f)
-                : child.style.width.mode == Size::Mode::Fixed ? child.style.width.value
-                                                              : -1.f;
-            measure(child, childWidth);
+            const auto& w = child.style.width;
+            if (w.mode == Size::Mode::Fill)
+                measure(child, share * weight(child, row));
+            else if (w.mode == Size::Mode::Fixed && !needNatural)
+                measure(child, w.value);
+            (void)measured;
             contentHeight = std::max(contentHeight, child.intrinsic.y);
         }
     } else {
         for (auto& child : node.children) {
-            float childWidth = child.style.width.mode == Size::Mode::Fixed
-                                   ? child.style.width.value
-                               : child.style.width.mode == Size::Mode::Fill ? contentWidth
-                                                                            : -1.f;
-            measure(child, childWidth);
+            const auto& w = child.style.width;
+            if (w.mode == Size::Mode::Fixed) {
+                if (!needNatural)
+                    measure(child, w.value);
+            } else if (w.mode == Size::Mode::Fill) {
+                measure(child, contentWidth);
+            } else if (!needNatural) {
+                measure(child, -1);
+            }
             contentHeight += child.intrinsic.y;
         }
         contentHeight += gaps(node);

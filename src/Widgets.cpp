@@ -9,6 +9,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <unordered_map>
 #include <algorithm>
 #include <stdexcept>
 #include <utility>
@@ -161,6 +162,7 @@ struct View {
     std::uint64_t frame = 0;
     bool animating = false;
     const Keyframes* keyframes = nullptr;
+    std::unordered_map<std::string, Look> inlineStyles;
     std::map<std::string, AnimState> anims;
     struct Morph {
         Rect from, to, current;
@@ -169,6 +171,7 @@ struct View {
         std::uint64_t seen = 0;
     };
     std::map<std::string, Morph> morphs;
+    SDL_GPUPresentMode presentMode = SDL_GPU_PRESENTMODE_VSYNC;
     Look animatedLook(const std::string& id, Look target) {
         if (id.empty())
             return target;
@@ -177,6 +180,7 @@ struct View {
         if (!inserted && st.seen + 1 < frame)
             st.animName.clear(); // the widget was away; replay its entrance animations
         st.seen = frame;
+        bool changed = inserted;
         if (inserted) {
             st.current = target;
             st.target = target;
@@ -185,6 +189,7 @@ struct View {
             for (std::uint32_t prop : kAnimProps) {
                 if (!lookDiffers(st.target, target, prop))
                     continue;
+                changed = true;
                 const TransitionSpec* spec = transitionFor(target.transitions, prop);
                 if (spec && spec->duration > 0) {
                     AnimTrack track;
@@ -201,24 +206,45 @@ struct View {
                     copyLookProp(st.current, target, prop);
                 }
             }
-            st.transitions = target.transitions;
-            st.target = target;
+            bool transitionsChanged =
+                st.transitions.size() != target.transitions.size() ||
+                !std::ranges::equal(st.transitions, target.transitions,
+                                    [](const TransitionSpec& x, const TransitionSpec& y) {
+                                        return x.property == y.property &&
+                                               x.duration == y.duration && x.delay == y.delay &&
+                                               x.easing.kind == y.easing.kind;
+                                    });
+            if (changed) {
+                st.target = target;
+                if (transitionsChanged)
+                    st.transitions = target.transitions;
+            } else if (transitionsChanged) {
+                st.transitions = target.transitions;
+            }
         }
-        for (auto& track : st.tracks) {
-            float p = track.duration > 0
-                          ? std::clamp((float(now) - track.start) / track.duration, 0.f, 1.f)
-                          : 1.f;
-            float e = track.easing(p);
-            Look mixed = mixLookProp(track.from, track.to, track.prop, e);
-            copyLookProp(st.current, mixed, track.prop);
-        }
+        // Steady state: nothing to interpolate or override.
+        if (st.tracks.empty() && !changed && !target.animation.set && st.animName.empty())
+            return target;
         if (!st.tracks.empty()) {
+            for (auto& track : st.tracks) {
+                float p = track.duration > 0
+                              ? std::clamp((float(now) - track.start) / track.duration, 0.f, 1.f)
+                              : 1.f;
+                float e = track.easing(p);
+                Look mixed = mixLookProp(track.from, track.to, track.prop, e);
+                copyLookProp(st.current, mixed, track.prop);
+            }
             animating = true;
             std::erase_if(st.tracks, [&](const AnimTrack& t) {
                 return float(now) - t.start >= t.duration;
             });
         }
         Look result = target;
+        if (st.tracks.empty() && !changed && !target.animation.set) {
+            if (!st.animName.empty())
+                st.animName.clear();
+            return target;
+        }
         for (std::uint32_t prop : kAnimProps)
             copyLookProp(result, st.current, prop);
         if (target.animation.set && keyframes) {
@@ -324,6 +350,21 @@ struct View {
 #endif
         } else
             gpu.emplace(window);
+        if (gpu) {
+            SDL_GPUPresentMode wanted = o.presentMode == PresentMode::Mailbox
+                                            ? SDL_GPU_PRESENTMODE_MAILBOX
+                                        : o.presentMode == PresentMode::Immediate
+                                            ? SDL_GPU_PRESENTMODE_IMMEDIATE
+                                            : SDL_GPU_PRESENTMODE_VSYNC;
+            auto* handle = window.nativeHandle();
+            if (wanted != SDL_GPU_PRESENTMODE_VSYNC &&
+                !SDL_WindowSupportsGPUPresentMode(gpu->device(), handle, wanted))
+                wanted = SDL_GPU_PRESENTMODE_VSYNC;
+            presentMode = wanted;
+            if (wanted != SDL_GPU_PRESENTMODE_VSYNC)
+                SDL_SetGPUSwapchainParameters(gpu->device(), handle, SDL_GPU_SWAPCHAINCOMPOSITION_SDR,
+                                              wanted);
+        }
         owner = o.utilityParent;
         minWidth = o.minWidth;
         minHeight = o.minHeight;
@@ -590,73 +631,91 @@ namespace {
 struct Frame {
     View& view;
     cairo_t* cr;
-    std::string sheet;
+    const StyleSheetData* sheet;
     Layout root = gui::Column(Style{}, {});
     Layout* parent = &root;
     int next = 0;
 };
+Look parseLook(const char* css) {
+    Look l;
+    l.apply(css);
+    return l;
+}
 thread_local Frame* current = nullptr;
 Look style(std::string type, const Options& o, const std::string& id = {}) {
     auto& v = current->view;
+    const StyleSheetData& sheet = *current->sheet;
+    static const Look searchDefault =
+        parseLook("background:#ffffff;border:1px solid #dee1eb;border-radius:10");
+    static const Look editorDefault =
+        parseLook("background:#ffffff;font-family:Monospace;font-size:16");
+    static const Look headingDefault = parseLook("font-size:24;font-weight:700");
+    static const Look buttonDefault =
+        parseLook("background:#eceef4;border-radius:10;text-align:center;font-weight:500");
+    static const Look windowDefault = parseLook("background:#f7f8fb");
+    static const Look tabDefault = parseLook("background:#e1e5f3;color:#354398");
+    static const Look primaryDefault = parseLook("background:#535dda;color:#fff");
+    static const Look cardDefault = parseLook("background:#fff;border:1px solid #e3e6ef;"
+                                              "border-radius:22;box-shadow:0 8 22 #28345912");
     Look l;
     if (type == "SearchBox")
-        l.apply("background:#ffffff;border:1px solid #dee1eb;border-radius:10");
+        mergeLook(l, searchDefault);
     if (type == "TextEditor")
-        l.apply("background:#ffffff;font-family:Monospace;font-size:16");
+        mergeLook(l, editorDefault);
     if (type == "Heading")
-        l.apply("font-size:24;font-weight:700");
+        mergeLook(l, headingDefault);
     if (type == "Button")
-        l.apply("background:#eceef4;border-radius:10;text-align:center;font-weight:500");
+        mergeLook(l, buttonDefault);
     if (type == "Window")
-        l.apply("background:#f7f8fb");
-    const auto& sheet = current->sheet;
-    bool stateStyle = false, focusStyle = false;
-    std::string rules[3], states[3];
-    for (size_t i = 0; i < sheet.size();) {
-        auto start = sheet.find_first_not_of(" \n\t\r", i);
-        if (start == sheet.npos)
-            break;
-        auto a = sheet.find('{', start), b = sheet.find('}', a);
-        if (b == sheet.npos)
-            throw std::invalid_argument("Invalid stylesheet");
-        auto selector = sheet.substr(start, sheet.find_last_not_of(" \n\t\r", a - 1) - start + 1);
-        auto colon = selector.find(':');
-        auto base = selector.substr(0, colon);
-        int priority = base == type                ? 0
-                       : base == "." + o.className ? 1
-                       : base == "#" + o.id        ? 2
-                                                   : -1;
-        if (priority >= 0) {
-            auto rule = sheet.substr(a + 1, b - a - 1) + ";";
-            if (colon == selector.npos)
-                rules[priority] += rule;
-            else if (!id.empty() && ((selector.substr(colon) == ":hover" && v.hover == id &&
-                                      !o.disabled) ||
-                                     (selector.substr(colon) == ":active" && !o.disabled &&
-                                      (v.pressed == id || v.space == id)) ||
-                                     (selector.substr(colon) == ":focus" && v.focus == id))) {
-                states[priority] += rule;
-                focusStyle |= selector.substr(colon) == ":focus";
-            }
-        }
-        i = b + 1;
-    }
-    l.apply(rules[0]);
+        mergeLook(l, windowDefault);
+    auto applyRules = [&](const auto& bucket, const std::string& key) {
+        if (key.empty())
+            return;
+        if (auto it = bucket.find(key); it != bucket.end())
+            for (const Look& rule : it->second)
+                mergeLook(l, rule);
+    };
+    applyRules(sheet.typeRules, type);
     if (o.className == "tab" || o.className == "selected")
-        l.apply("background:#e1e5f3;color:#354398");
+        mergeLook(l, tabDefault);
     if (o.className == "primary")
-        l.apply("background:#535dda;color:#fff");
+        mergeLook(l, primaryDefault);
     if (o.className == "card")
-        l.apply("background:#fff;border:1px solid #e3e6ef;border-radius:22;box-shadow:0 8 22 "
-                "#28345912");
-    l.apply(rules[1]);
-    l.apply(rules[2]);
-    l.apply(o.css);
-    for (auto& state : states)
-        if (!state.empty()) {
-            stateStyle = true;
-            l.apply(state);
+        mergeLook(l, cardDefault);
+    applyRules(sheet.classRules, o.className);
+    applyRules(sheet.idRules, id);
+    if (!o.css.empty()) {
+        auto it = v.inlineStyles.find(o.css);
+        if (it == v.inlineStyles.end()) {
+            if (v.inlineStyles.size() > 1024)
+                v.inlineStyles.clear();
+            Look parsed;
+            parsed.apply(o.css);
+            it = v.inlineStyles.emplace(o.css, std::move(parsed)).first;
         }
+        mergeLook(l, it->second);
+    }
+    bool stateStyle = false, focusStyle = false;
+    auto applyStates = [&](const auto& bucket, const std::string& key) {
+        if (key.empty() || id.empty())
+            return;
+        auto it = bucket.find(key);
+        if (it == bucket.end())
+            return;
+        for (const auto& rule : it->second) {
+            bool match = (rule.hover && !o.disabled && v.hover == id) ||
+                         (rule.active && !o.disabled && (v.pressed == id || v.space == id)) ||
+                         (rule.focus && v.focus == id);
+            if (!match)
+                continue;
+            mergeLook(l, rule.look);
+            stateStyle = true;
+            focusStyle |= rule.focus;
+        }
+    };
+    applyStates(sheet.typeStates, type);
+    applyStates(sheet.classStates, o.className);
+    applyStates(sheet.idStates, id);
     // Buttons without state rules still answer the pointer.
     if (!stateStyle && type == "Button" && !o.disabled && !id.empty() &&
         (v.hover == id || v.space == id)) {
@@ -787,11 +846,11 @@ bool label(std::string type, std::string text, Options o) {
     }
     return false;
 }
-void render(View& view, const std::string& sheet, const Keyframes* keyframes) {
+void render(View& view, const StyleSheetData* sheet) {
     view.dirty = false;
     view.now = double(SDL_GetTicksNS()) / 1e6;
     view.animating = false;
-    view.keyframes = keyframes;
+    view.keyframes = &sheet->keyframes;
     ++view.frame;
     view.window.beginFrame(view.context);
     auto canvas = view.context.automatic();
@@ -1184,7 +1243,7 @@ bool Segmented(std::string id, int& selected, const std::vector<std::string>& it
         }));
     return changed;
 }
-App::App() = default;
+App::App() : sheetData_(compileStyleSheet("")) {}
 App::~App() {
     while (!windows_.empty())
         windows_.pop_back();
@@ -1194,8 +1253,7 @@ AppWindow App::createWindow(const char* title, WindowOptions o) {
     return {v.update, v.afterDraw, v.titleBar, v};
 }
 void App::setStyleSheet(std::string css) {
-    keyframes_ = std::make_shared<Keyframes>(parseKeyframes(css));
-    sheet_ = std::move(css);
+    sheetData_ = compileStyleSheet(std::move(css));
     for (auto& v : windows_)
         v->dirty = true;
 }
@@ -1213,8 +1271,7 @@ void AppWindow::show() {
         // delivers the frame callback the Vulkan swapchain is waiting on, so the
         // next present blocks forever. A fresh swapchain on show avoids it.
         SDL_SetGPUSwapchainParameters(view.gpu->device(), handle,
-                                      SDL_GPU_SWAPCHAINCOMPOSITION_SDR,
-                                      SDL_GPU_PRESENTMODE_VSYNC);
+                                      SDL_GPU_SWAPCHAINCOMPOSITION_SDR, view.presentMode);
     }
     requestRedraw();
 }
@@ -1603,8 +1660,11 @@ int App::run() {
             if (v.closed)
                 continue;
             open = true;
-            if (v.dirty)
-                render(v, sheet_, keyframes_.get());
+            if (v.dirty) {
+                // Keep the sheet alive even if a callback calls app.setStyleSheet() mid-frame.
+                auto sheet = sheetData_;
+                render(v, sheet.get());
+            }
             pending |= v.dirty || v.closed;
         }
         if (!open)

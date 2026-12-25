@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <sstream>
+#include <unordered_map>
 #include <charconv>
 #include <cctype>
 
@@ -401,12 +402,16 @@ void Look::apply(std::string declarations) {
             setMask |= MaskBg;
         } else if (key == "font-size") {
             font = std::max(1.f, number(v));
+            setMask |= MaskFont;
         } else if (key == "font-weight") {
             weight = int(number(v));
+            setMask |= MaskWeight;
         } else if (key == "font-family") {
             family = v;
+            setMask |= MaskFamily;
         } else if (key == "text-align") {
             center = v == "center";
+            setMask |= MaskCenter;
         } else if (key == "border-radius") {
             radius = std::max(0.f, number(v));
             setMask |= MaskRadius;
@@ -483,6 +488,7 @@ void Look::apply(std::string declarations) {
                 }
                 transitions.push_back(std::move(spec));
             }
+            setMask |= MaskTransitions;
         } else if (key == "animation") {
             animation = AnimationSpec{};
             if (v != "none") {
@@ -518,9 +524,97 @@ void Look::apply(std::string declarations) {
                 if (haveName)
                     animation = spec;
             }
+            setMask |= MaskAnimation;
         } else
             throw std::invalid_argument("Unknown style: " + rule);
     }
+}
+void mergeLook(Look& dst, const Look& src) {
+    if (src.setMask & MaskInk)
+        dst.ink = src.ink;
+    if (src.setMask & MaskBg) {
+        dst.bg = src.bg;
+        dst.gradient = src.gradient;
+    }
+    if (src.setMask & MaskBorder) {
+        dst.line = src.line;
+        dst.edge = src.edge;
+    }
+    if (src.setMask & MaskRadius)
+        dst.radius = src.radius;
+    if (src.setMask & MaskShadow)
+        dst.shadows = src.shadows;
+    if (src.setMask & MaskBlur) {
+        dst.blur = src.blur;
+        dst.saturation = src.saturation;
+    }
+    if (src.setMask & MaskGlass)
+        dst.glass = src.glass;
+    if (src.setMask & MaskOpacity)
+        dst.opacity = src.opacity;
+    if (src.setMask & MaskFont)
+        dst.font = src.font;
+    if (src.setMask & MaskWeight)
+        dst.weight = src.weight;
+    if (src.setMask & MaskFamily)
+        dst.family = src.family;
+    if (src.setMask & MaskCenter)
+        dst.center = src.center;
+    if (src.setMask & MaskTransitions)
+        dst.transitions = src.transitions;
+    if (src.setMask & MaskAnimation)
+        dst.animation = src.animation;
+    dst.setMask |= src.setMask;
+}
+std::shared_ptr<const StyleSheetData> compileStyleSheet(std::string sheet) {
+    auto data = std::make_shared<StyleSheetData>();
+    data->keyframes = parseKeyframes(sheet);
+    for (size_t i = 0; i < sheet.size();) {
+        auto start = sheet.find_first_not_of(" \n\t\r", i);
+        if (start == sheet.npos)
+            break;
+        auto a = sheet.find('{', start), b = sheet.find('}', a);
+        if (b == sheet.npos)
+            throw std::invalid_argument("Invalid stylesheet");
+        auto selector = trim(sheet.substr(start, sheet.find_last_not_of(" \n\t\r", a - 1) - start + 1));
+        i = b + 1;
+        if (selector.empty())
+            continue;
+        auto colon = selector.find(':');
+        std::string base = selector.substr(0, colon);
+        std::string state = colon == selector.npos ? "" : selector.substr(colon);
+        Look look;
+        look.apply(sheet.substr(a + 1, b - a - 1));
+        StyleSheetData::StateRule rule;
+        rule.look = look;
+        if (state == ":hover")
+            rule.hover = true;
+        else if (state == ":active")
+            rule.active = true;
+        else if (state == ":focus")
+            rule.focus = true;
+        else if (!state.empty())
+            continue;
+        if (!base.empty() && base[0] == '.') {
+            auto key = base.substr(1);
+            if (state.empty())
+                data->classRules[key].push_back(look);
+            else
+                data->classStates[key].push_back(rule);
+        } else if (!base.empty() && base[0] == '#') {
+            auto key = base.substr(1);
+            if (state.empty())
+                data->idRules[key].push_back(look);
+            else
+                data->idStates[key].push_back(rule);
+        } else {
+            if (state.empty())
+                data->typeRules[base].push_back(look);
+            else
+                data->typeStates[base].push_back(rule);
+        }
+    }
+    return data;
 }
 bool Look::hasShadow() const {
     for (const auto& s : shadows)
@@ -545,7 +639,10 @@ Look Look::withOpacity() const {
 }
 void Look::panel(cairo_t* cr, Rect r) const {
     auto* effects = Effects::get(cr);
-    effects->panel(cr, r, withOpacity());
+    if (opacity >= 1)
+        effects->panel(cr, r, *this);
+    else
+        effects->panel(cr, r, withOpacity());
     if (focus) {
         // The ring sits outside the widget, so focusing never shifts layout.
         Look ring;
@@ -557,38 +654,108 @@ void Look::panel(cairo_t* cr, Rect r) const {
     }
 }
 Vec2 Look::label(cairo_t* cr, const std::string& s, Rect r) const {
-    Color ink = this->ink;
-    ink.a = Uint8(std::lround(ink.a * opacity));
-    auto* layout = pango_cairo_create_layout(cr);
-    auto* desc = pango_font_description_new();
-    pango_font_description_set_family(desc, family.c_str());
-    pango_font_description_set_absolute_size(desc, font * PANGO_SCALE);
-    pango_font_description_set_weight(desc, PangoWeight(weight));
-    pango_layout_set_font_description(layout, desc);
-    pango_font_description_free(desc);
-    pango_layout_set_text(layout, s.c_str(), -1);
-    if (r.width > 0) {
-        pango_layout_set_width(layout, int(r.width * PANGO_SCALE));
-        if (wrap)
-            pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);
-        else
-            pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
-        if (center)
-            pango_layout_set_alignment(layout, PANGO_ALIGN_CENTER);
+    // Cache shaped Pango layouts across frames: text, metrics and wrapping are
+    // expensive to rebuild every frame, and measuring calls repeat too.
+    struct CachedLayout {
+        PangoLayout* layout = nullptr;
+        Vec2 size{};
+        std::uint64_t used = 0;
+        ~CachedLayout() {
+            if (layout)
+                g_object_unref(layout);
+        }
+        CachedLayout() = default;
+        CachedLayout(const CachedLayout&) = delete;
+        CachedLayout& operator=(const CachedLayout&) = delete;
+        CachedLayout(CachedLayout&& o) noexcept : layout(o.layout), size(o.size), used(o.used) {
+            o.layout = nullptr;
+        }
+        CachedLayout& operator=(CachedLayout&& o) noexcept {
+            if (this != &o) {
+                if (layout)
+                    g_object_unref(layout);
+                layout = o.layout;
+                size = o.size;
+                used = o.used;
+                o.layout = nullptr;
+            }
+            return *this;
+        }
+    };
+    struct LayoutCache {
+        std::unordered_map<std::string, CachedLayout> entries;
+        std::uint64_t clock = 0;
+    };
+    thread_local LayoutCache cache;
+    const bool draw = r.width > 0 && r.height > 0;
+    const int widthUnits = r.width > 0 ? int(r.width * PANGO_SCALE) : 0;
+    std::string key;
+    key.reserve(s.size() + family.size() + 48);
+    key += family;
+    key.push_back('\x1f');
+    key += std::to_string(weight);
+    key.push_back('\x1f');
+    key += std::to_string(int(std::lround(font * 1000)));
+    key.push_back('\x1f');
+    key += wrap ? 'w' : 'e';
+    key += center ? 'c' : 'l';
+    key.push_back('\x1f');
+    key += std::to_string(widthUnits);
+    key.push_back('\x1f');
+    key += s;
+    std::uint64_t tick = ++cache.clock;
+    auto it = cache.entries.find(key);
+    CachedLayout* entry = nullptr;
+    if (it == cache.entries.end()) {
+        if (cache.entries.size() > 2048) {
+            // Drop the least recently used half once the cache gets large.
+            std::vector<std::uint64_t> used;
+            used.reserve(cache.entries.size());
+            for (const auto& kv : cache.entries)
+                used.push_back(kv.second.used);
+            std::nth_element(used.begin(), used.begin() + used.size() / 2, used.end());
+            std::uint64_t cutoff = used[used.size() / 2];
+            std::erase_if(cache.entries, [&](const auto& kv) { return kv.second.used <= cutoff; });
+        }
+        CachedLayout fresh;
+        auto* layout = pango_cairo_create_layout(cr);
+        auto* desc = pango_font_description_new();
+        pango_font_description_set_family(desc, family.c_str());
+        pango_font_description_set_absolute_size(desc, font * PANGO_SCALE);
+        pango_font_description_set_weight(desc, PangoWeight(weight));
+        pango_layout_set_font_description(layout, desc);
+        pango_font_description_free(desc);
+        pango_layout_set_text(layout, s.c_str(), -1);
+        if (r.width > 0) {
+            pango_layout_set_width(layout, widthUnits);
+            if (wrap)
+                pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);
+            else
+                pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
+            if (center)
+                pango_layout_set_alignment(layout, PANGO_ALIGN_CENTER);
+        }
+        int w, h;
+        pango_layout_get_pixel_size(layout, &w, &h);
+        fresh.layout = layout;
+        fresh.size = {float(w), float(h)};
+        fresh.used = tick;
+        entry = &cache.entries.emplace(std::move(key), std::move(fresh)).first->second;
+    } else {
+        entry = &it->second;
+        entry->used = tick;
     }
-    int w, h;
-    pango_layout_get_pixel_size(layout, &w, &h);
-    if (r.width > 0 && r.height > 0) {
+    if (draw) {
+        pango_cairo_update_layout(cr, entry->layout);
         Effects::get(cr)->ink.push_back(r);
         cairo_save(cr);
         cairo_rectangle(cr, r.x, r.y, r.width, r.height);
         cairo_clip(cr);
         source(cr, ink);
-        cairo_move_to(cr, r.x, r.y + (r.height - h) / 2);
-        pango_cairo_show_layout(cr, layout);
+        cairo_move_to(cr, r.x, r.y + (r.height - entry->size.y) / 2);
+        pango_cairo_show_layout(cr, entry->layout);
         cairo_restore(cr);
     }
-    g_object_unref(layout);
-    return {float(w), float(h)};
+    return entry->size;
 }
 } // namespace gui
