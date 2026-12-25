@@ -7,6 +7,7 @@
 #include "Editor.h"
 #include "rendering/Effects.h"
 #include <map>
+#include <mutex>
 #include <set>
 #include <algorithm>
 #include <stdexcept>
@@ -70,6 +71,31 @@ struct View {
     std::string justPressed, justReleased;
     // Scrollable regions from the last frame, in layout order (inner ones last).
     std::vector<std::pair<Rect, Scroll*>> scrolls;
+    // Callbacks posted from any thread; run on the UI thread at the top of the loop.
+    std::mutex postLock;
+    std::vector<std::function<void()>> posted;
+    void post(std::function<void()> fn) {
+        {
+            std::lock_guard lock(postLock);
+            posted.push_back(std::move(fn));
+        }
+        static const Uint32 wake = SDL_RegisterEvents(1);
+        if (wake) {
+            SDL_Event event{};
+            event.type = wake;
+            SDL_PushEvent(&event);
+        }
+    }
+    bool runPosted() {
+        std::vector<std::function<void()>> tasks;
+        {
+            std::lock_guard lock(postLock);
+            tasks.swap(posted);
+        }
+        for (auto& fn : tasks)
+            fn();
+        return !tasks.empty();
+    }
     SDL_Window* owner{};
     Vec2 down{}, ratio{1, 1};
     int minWidth{}, minHeight{};
@@ -390,8 +416,9 @@ Look style(std::string type, const Options& o, const std::string& id = {}) {
             auto rule = sheet.substr(a + 1, b - a - 1) + ";";
             if (colon == selector.npos)
                 rules[priority] += rule;
-            else if (!id.empty() && ((selector.substr(colon) == ":hover" && v.hover == id) ||
-                                     (selector.substr(colon) == ":active" &&
+            else if (!id.empty() && ((selector.substr(colon) == ":hover" && v.hover == id &&
+                                      !o.disabled) ||
+                                     (selector.substr(colon) == ":active" && !o.disabled &&
                                       (v.pressed == id || v.space == id)) ||
                                      (selector.substr(colon) == ":focus" && v.focus == id))) {
                 states[priority] += rule;
@@ -417,7 +444,8 @@ Look style(std::string type, const Options& o, const std::string& id = {}) {
             l.apply(state);
         }
     // Buttons without state rules still answer the pointer.
-    if (!stateStyle && type == "Button" && !id.empty() && (v.hover == id || v.space == id)) {
+    if (!stateStyle && type == "Button" && !o.disabled && !id.empty() &&
+        (v.hover == id || v.space == id)) {
         bool down = v.pressed == id || v.space == id;
         auto tint = [&](Uint8 c) { return Uint8(c * (down ? 0.82 : 0.94)); };
         if (!l.bg.a)
@@ -500,6 +528,13 @@ bool label(std::string type, std::string text, Options o) {
         button ? (o.id.empty() ? text + "##" + std::to_string(frame.next++) : o.id) : "";
     auto l = style(type, o, id);
     l.wrap = o.wrap;
+    if (button && o.disabled) {
+        l.ink.a = Uint8(l.ink.a * 3 / 5);
+        l.bg.a = Uint8(l.bg.a / 2);
+        l.edge.a = Uint8(l.edge.a / 2);
+        l.shadow = {};
+        l.focus = false;
+    }
     auto size = l.label(frame.cr, text);
     if (button) {
         size.x = std::max(40.f, size.x + 28);
@@ -515,7 +550,7 @@ bool label(std::string type, std::string text, Options o) {
             content.width -= 24;
         }
         l.label(current->cr, text, content);
-        if (button)
+        if (button && !o.disabled)
             current->view.targets.push_back({id, r, o.focusable, clipUnit(c)});
     });
     if (o.wrap && !button) {
@@ -525,7 +560,7 @@ bool label(std::string type, std::string text, Options o) {
         };
     }
     frame.parent->children.push_back(std::move(box));
-    if (button && frame.view.click == id) {
+    if (button && !o.disabled && frame.view.click == id) {
         frame.view.click.clear();
         frame.view.dirty = true;
         return true;
@@ -1069,6 +1104,7 @@ bool SearchBox(std::string hint, std::string& text, Options o) {
 }
 
 void AppWindow::requestRedraw() { view.dirty = true; }
+void AppWindow::post(std::function<void()> fn) { view.post(std::move(fn)); }
 SDL_Window* AppWindow::nativeHandle() const { return view.window.nativeHandle(); }
 int App::run() {
     while (true) {
@@ -1082,6 +1118,10 @@ int App::run() {
                     SDL_HideWindow(v.window.nativeHandle());
                 continue;
             }
+            if (v.runPosted())
+                v.dirty = true;
+            if (v.closed)
+                continue;
             open = true;
             if (v.dirty)
                 render(v, sheet_);

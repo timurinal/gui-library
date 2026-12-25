@@ -87,6 +87,25 @@ Ctrl+Tab still leaves. Use `window.focus(id)` to focus a button or field.
 The menu popup works from the keyboard. Up and Down move, Return picks,
 and Escape, Tab or Left closes it.
 
+### Background work
+
+`window.post(fn)` runs `fn` on the UI thread just before the next frame and is
+safe to call from any thread. It wakes the event loop, so a worker can stream
+results into application state and the window redraws immediately instead of
+waiting for the idle timeout. `requestRedraw()` itself is for the UI thread;
+run it inside posted work when a frame is needed.
+
+```cpp
+worker = std::thread([&] {
+    for (auto& chunk : stream) {
+        window.post([&, chunk] { reply += chunk; });
+    }
+});
+```
+
+`Button` options accept `.disabled = true`: the button is dimmed, ignores the
+mouse and keyboard, and is skipped by Tab.
+
 ### Scrolling, lists and wrapping
 
 `Text` and `Heading` wrap when `.wrap = true` is set and report the height

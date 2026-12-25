@@ -27,6 +27,8 @@ struct Options {
     bool focusable = true;
     // Text wraps to the width it is given and reports the resulting height.
     bool wrap = false;
+    // Disabled buttons are dimmed, ignore input and leave the Tab order.
+    bool disabled = false;
 };
 struct Update {
     std::vector<std::function<void()>> callbacks;
@@ -58,6 +60,8 @@ struct AppWindow {
     void hide();
     void show();
     void requestRedraw();
+    // Runs fn on the UI thread before the next frame. Safe to call from any thread.
+    void post(std::function<void()> fn);
     SDL_Window* nativeHandle() const;
     SDL_GPUDevice* gpuDevice() const;
 };
