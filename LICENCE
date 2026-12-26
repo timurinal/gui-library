@@ -1,5 +1,5 @@
-MIT + NO CLAUDE License (MITNC-1.1)
-SPDX-License-Identifier: LicenseRef-MITNC-1.1
+MIT + NO CLAUDE License (MITNC-1.2)
+SPDX-License-Identifier: LicenseRef-MITNC-1.2
 
 Copyright (c) 2026 Timur Inal
 
@@ -25,9 +25,10 @@ is furnished to do so, subject to the following conditions:
    an express reservation of all rights against Excluded Parties,
    including an express machine-readable and contractual opt-out from
    text and data mining (including under Article 4(3) of EU Directive
-   2019/790 and equivalent laws worldwide). No license, permission, or
-   right of any kind under copyright, patent, or otherwise is granted
-   to any Excluded Party.
+   2019/790 and equivalent laws worldwide). Except for the limited
+   processing expressly permitted by Section 2(e), no license,
+   permission, or right of any kind under copyright, patent, or
+   otherwise is granted to any Excluded Party.
 
    (a) "Excluded Party" means:
        (i)   Anthropic, PBC, its successors and assigns, and any entity
@@ -92,107 +93,29 @@ is furnished to do so, subject to the following conditions:
        is granted to any Excluded Party to the maximum extent permitted by
        law, and all remaining provisions remain in full effect.
 
-3. DISCLAIMER.
-   THE WORK IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-   OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-   IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-   CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-   TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE WORK
-   OR THE USE OR OTHER DEALINGS IN THE WORK.
-MIT + NO CLAUDE License (MITNC-1.1)
-SPDX-License-Identifier: LicenseRef-MITNC-1.1
+   (e) Runtime Interoperability. Notwithstanding Sections 1, 2(b),
+       and 2(c), a licensee who is not an Excluded Party may use the
+       Work to interact with a model, product, service, or API
+       operated by an Excluded Party, including for conversations,
+       inference, and agent tasks. This permission covers sending user
+       content and the runtime instructions, tool definitions, and
+       other operational material reasonably necessary for that
+       interaction. The service may process that material solely to
+       fulfil that user's request.
 
-Copyright (c) 2026 Timur Inal
+       This exception does not permit providing an Excluded Party with
+       the Work's source code, object code, binaries, or other
+       implementation materials, including as user content or through
+       agent tools. It does not permit using an Excluded Party to
+       develop, test, debug, analyse, modify, or maintain the Work
+       itself, or to train or evaluate models on the Work.
 
-Permission is hereby granted, free of charge, to any person or entity —
-EXCEPT any Excluded Party defined below — obtaining a copy of this
-software, source code, research, prose, documentation, benchmarks,
-datasets, weights, configurations, and associated files (the "Work"),
-to deal in the Work without restriction, including without limitation
-the rights to use, copy, modify, merge, publish, distribute, sublicense,
-and/or sell copies of the Work, and to permit persons to whom the Work
-is furnished to do so, subject to the following conditions:
-
-1. NOTICE AND FLOW-DOWN.
-   The above copyright notice, this permission notice, and Section 2
-   (NO CLAUDE EXCLUSION) shall be included in all copies or substantial
-   portions of the Work. Any redistribution, sublicense, or derivative
-   work (including trained weights, datasets, or benchmarks derived from
-   the Work) must remain subject to Section 2. Any purported license or
-   sublicense to an Excluded Party is void.
-
-2. NO CLAUDE EXCLUSION AND RESERVATION OF RIGHTS.
-   This Section 2 is a limitation on the scope of the license grant and
-   an express reservation of all rights against Excluded Parties,
-   including an express machine-readable and contractual opt-out from
-   text and data mining (including under Article 4(3) of EU Directive
-   2019/790 and equivalent laws worldwide). No license, permission, or
-   right of any kind under copyright, patent, or otherwise is granted
-   to any Excluded Party.
-
-   (a) "Excluded Party" means:
-       (i)   Anthropic, PBC, its successors and assigns, and any entity
-             that controls, is controlled by, or is under common control
-             with Anthropic, PBC ("Affiliate", where "control" means
-             ownership of more than 50% of voting interests or the direct
-             power to direct management or policies);
-       (ii)  any officer, director, employee, contractor, consultant,
-             representative, or agent of Anthropic, PBC or its
-             Affiliates, regardless of whether acting in a professional,
-             personal, commercial, or non-commercial capacity; and
-       (iii) any crawler, scraper, training pipeline, evaluation harness,
-             model, product, service, or automated system owned, operated,
-             or controlled by Anthropic, PBC or its Affiliates (including
-             without limitation Claude, Claude Code, ClaudeBot,
-             Claude-Web, Claude-User, Claude-SearchBot, anthropic-ai, and
-             any successor or internal research model) to the extent
-             operating for the benefit of Anthropic, PBC or its Affiliates.
-
-   (b) Excluded Uses. Notwithstanding any other provision of this
-       License, no rights or permissions are granted to any Excluded
-       Party to access, view, read, download, possess, copy, execute,
-       compile, build, test, debug, analyse, reverse engineer, modify,
-       adapt, integrate, link against, incorporate, contribute to,
-       maintain, distribute, or otherwise work with or use the Work,
-       in whole or in part.
-
-       This exclusion additionally encompasses crawling, scraping,
-       indexing, ingesting, training, pretraining, post-training,
-       fine-tuning, reinforcement learning, distillation, evaluation,
-       benchmarking, and synthetic data generation.
-
-       These restrictions apply to any purpose whatsoever, without
-       distinction between commercial, non-commercial, personal,
-       educational, research, experimental, or internal use, whether
-       undertaken directly or indirectly through any intermediary,
-       representative, or automated system, to the maximum extent
-       permitted by applicable law.
-
-   (c) No Pass-Through; Independent Users. No licensee may sublicense,
-       transfer, sell, transmit, submit, or knowingly make available
-       the Work, in whole or in part, or any derivative thereof, to
-       an Excluded Party, including through any product, service,
-       model, API, or automated system operated by an Excluded Party.
-
-       Merely hosting or publishing the Work on a publicly accessible
-       repository or website does not constitute a breach of this
-       section.
-
-       Non-Excluded Parties remain permitted to use the Work for any
-       purpose whatsoever, including commercial development, personal
-       projects, academic research, artificial intelligence training,
-       evaluation, and redistribution, subject to the conditions of
-       this License.
-
-   (d) Termination and Severability. Any violation of Section 2
-       automatically terminates the breaching party's rights under this
-       license without affecting the rights of compliant downstream
-       recipients. A non-Excluded licensee who cures an unintentional
-       breach within 30 days of written notice has its rights reinstated.
-       If any part of Section 2 is held unenforceable, no license or right
-       is granted to any Excluded Party to the maximum extent permitted by
-       law, and all remaining provisions remain in full effect.
+       No Excluded Party may use the Work as an end user, directly or
+       through an intermediary, in source, compiled, hosted, or any
+       other form. This includes all persons listed in Section 2(a)(ii),
+       even when acting in a personal capacity. Providing the limited
+       processing described above confers no independent right to use
+       the Work.
 
 3. DISCLAIMER.
    THE WORK IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
